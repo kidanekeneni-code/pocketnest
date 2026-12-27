@@ -14,6 +14,7 @@ import android.provider.Telephony
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.keneni.finance.FinanceApplication
+import com.keneni.finance.R
 import com.keneni.finance.MainActivity
 import com.keneni.finance.data.local.FinanceDatabase
 import com.keneni.finance.data.local.entity.DetectedAccountCandidateEntity
@@ -416,7 +417,7 @@ class SmsTransactionReceiver : BroadcastReceiver() {
         )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_notification_pocketnest)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
@@ -693,7 +694,7 @@ class SmsTransactionReceiver : BroadcastReceiver() {
             val tailPart = candidate.maskedAccountTail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notification_pocketnest)
                 .setContentTitle("New account detected: ${candidate.suggestedName} — tap to import")
                 .setContentText("${candidate.suggestedName}$tailPart · [$simTag]")
                 .setAutoCancel(true)
@@ -748,7 +749,7 @@ class SmsTransactionReceiver : BroadcastReceiver() {
                 "You reached ${String.format(java.util.Locale.US, "%,.0f", savedAmount)} of ${String.format(java.util.Locale.US, "%,.0f", targetAmount)} ETB. Tap to review."
             }
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notification_pocketnest)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setAutoCancel(true)
@@ -794,7 +795,7 @@ class SmsTransactionReceiver : BroadcastReceiver() {
             val title = "Add to $goalName?"
             val body = "Money came in $amtText. Add some to your saving plan?"
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notification_pocketnest)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setAutoCancel(true)
@@ -838,7 +839,7 @@ class SmsTransactionReceiver : BroadcastReceiver() {
             )
             val amtText = "${String.format(java.util.Locale.US, "%,.0f", amount)} $currencyCode"
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notification_pocketnest)
                 .setContentTitle("Pay day reminder: $reason")
                 .setContentText("Your preserved $amtText for $reason is due. Tap to mark paid.")
                 .setAutoCancel(true)
@@ -884,7 +885,7 @@ class SmsTransactionReceiver : BroadcastReceiver() {
             val preservedStr = "${String.format(java.util.Locale.US, "%,.0f", preservedTotal)} $currencyCode"
             val label = if (reason.isNotBlank()) "preserved $reason money" else "preserved money"
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setSmallIcon(R.drawable.ic_notification_pocketnest)
                 .setContentTitle("Preserved money alert")
                 .setContentText("Careful: this touches your $label. Free money left $freeStr, preserved $preservedStr.")
                 .setAutoCancel(true)

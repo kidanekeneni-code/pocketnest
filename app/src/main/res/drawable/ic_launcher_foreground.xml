@@ -5,50 +5,90 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Outer subtle cyber-orange orbit ring -->
-    <path
-        android:pathData="M 54,27 A 27,27 0 1,1 53.9,27 Z"
-        android:strokeColor="#33FF6B00"
-        android:strokeWidth="1.2" />
+    <!-- All key artwork sits comfortably inside the 66dp adaptive safe zone (x,y in [26..82]) -->
 
-    <!-- Neon Orange Ring -->
+    <!-- Bird 1 (Left, trailing origami bird banking up-right) -->
     <path
-        android:pathData="M 54,30 A 24,24 0 1,1 53.9,30 Z"
-        android:strokeColor="#FF6B00"
-        android:strokeWidth="3.2" />
+        android:fillColor="#B88622"
+        android:pathData="M 33.2,49.4 L 39.2,47.6 L 36.8,52.8 Z" />
+    <path
+        android:fillColor="#E2B340"
+        android:pathData="M 29.0,49.0 L 39.2,47.6 L 33.2,49.4 Z" />
+    <path
+        android:fillColor="#F7D774"
+        android:pathData="M 31.8,41.0 L 39.2,47.6 L 34.0,47.2 Z" />
+    <path
+        android:fillColor="#E2B340"
+        android:pathData="M 39.2,47.6 L 43.2,44.8 L 37.8,45.6 Z" />
 
-    <!-- Rising Orange Financial Bars (No Text) -->
-    <!-- Bar 1: Left -->
+    <!-- Bird 2 (Center-top, hero soaring origami bird) -->
     <path
-        android:pathData="M 43,62 L 43,53"
-        android:strokeColor="#FF8526"
-        android:strokeWidth="4.5"
+        android:fillColor="#B88622"
+        android:pathData="M 52.0,40.4 L 60.6,37.6 L 55.2,44.2 Z" />
+    <path
+        android:fillColor="#B88622"
+        android:pathData="M 43.0,42.8 L 52.0,40.4 L 47.4,45.0 Z" />
+    <path
+        android:fillColor="#E2B340"
+        android:pathData="M 43.0,42.8 L 58.0,37.4 L 52.0,40.4 Z" />
+    <path
+        android:fillColor="#F7D774"
+        android:pathData="M 45.6,29.6 L 55.8,37.6 L 48.6,39.0 Z" />
+    <path
+        android:fillColor="#F7D774"
+        android:pathData="M 55.8,37.6 L 63.0,31.0 L 58.6,37.6 Z" />
+    <path
+        android:fillColor="#E2B340"
+        android:pathData="M 58.0,37.4 L 63.8,36.8 L 59.0,39.4 Z" />
+
+    <!-- Bird 3 (Right, gliding origami bird leading the arc) -->
+    <path
+        android:fillColor="#B88622"
+        android:pathData="M 68.6,47.0 L 74.8,45.0 L 72.0,50.4 Z" />
+    <path
+        android:fillColor="#E2B340"
+        android:pathData="M 63.4,46.8 L 74.8,45.0 L 68.6,47.0 Z" />
+    <path
+        android:fillColor="#F7D774"
+        android:pathData="M 67.4,38.2 L 74.2,44.6 L 68.8,44.6 Z" />
+    <path
+        android:fillColor="#F7D774"
+        android:pathData="M 74.2,44.6 L 78.8,42.4 L 74.8,45.6 Z" />
+
+    <!-- Golden Woven Nest Bowl Arc (5 elegant minimal woven curved strokes, open bowl) -->
+    <!-- Soft back inner rim -->
+    <path
+        android:pathData="M 35.6,59.0 C 44.0,63.0 64.0,63.0 72.4,59.0"
+        android:strokeColor="#B88622"
+        android:strokeWidth="1.9"
         android:strokeLineCap="round" />
 
-    <!-- Bar 2: Center -->
+    <!-- Main bright gold cradle arc -->
     <path
-        android:pathData="M 54,62 L 54,45"
-        android:strokeColor="#FF6B00"
-        android:strokeWidth="4.5"
+        android:pathData="M 29.8,56.8 C 36.2,71.4 71.8,71.4 78.2,56.8"
+        android:strokeColor="#F7D774"
+        android:strokeWidth="2.9"
         android:strokeLineCap="round" />
 
-    <!-- Bar 3: Right -->
+    <!-- Interwoven diagonal strand A -->
     <path
-        android:pathData="M 65,62 L 65,37"
-        android:strokeColor="#FFA64D"
-        android:strokeWidth="4.5"
+        android:pathData="M 32.0,59.2 C 41.2,70.2 66.2,69.6 76.0,58.6"
+        android:strokeColor="#E2B340"
+        android:strokeWidth="2.2"
         android:strokeLineCap="round" />
 
-    <!-- Subtle pocket/nest cradle arc safely inside the 24dp ring -->
+    <!-- Interwoven diagonal strand B -->
     <path
-        android:pathData="M 38,63 C 40,71 68,71 70,63"
-        android:strokeColor="#FF8526"
-        android:strokeWidth="2.6"
+        android:pathData="M 34.4,63.6 C 43.8,73.2 64.4,72.2 74.2,61.6"
+        android:strokeColor="#B88622"
+        android:strokeWidth="2.0"
         android:strokeLineCap="round" />
 
-    <!-- Glowing accent node at top of highest bar -->
+    <!-- Outer bottom hugging golden arc -->
     <path
-        android:pathData="M 65,29 A 2.2,2.2 0 1,1 64.9,29 Z"
-        android:fillColor="#FFD494" />
+        android:pathData="M 40.4,69.6 C 47.4,75.4 60.6,75.4 67.6,69.6"
+        android:strokeColor="#E2B340"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round" />
 
 </vector>

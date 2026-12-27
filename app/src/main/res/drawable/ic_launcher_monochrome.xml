@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ monochrome themed icon silhouette (alpha-only shapes) -->
+
+    <!-- Bird 1 (Left) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M 29.2,49.0 L 32.0,41.2 L 38.8,47.8 L 42.6,45.2 L 36.4,52.8 L 33.0,49.5 Z" />
+
+    <!-- Bird 2 (Center-top hero bird) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M 43.2,42.8 L 45.8,30.0 L 55.6,37.8 L 62.6,31.4 L 58.6,39.6 L 63.4,37.2 L 55.0,44.2 L 47.4,45.0 Z" />
+
+    <!-- Bird 3 (Right) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M 63.4,46.8 L 67.2,38.4 L 74.0,44.8 L 78.6,42.8 L 71.8,50.4 L 68.4,47.0 Z" />
+
+    <!-- Simplified bold nest bowl arcs -->
+    <path
+        android:pathData="M 29.8,56.6 C 35.8,71.2 72.2,71.2 78.2,56.6"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+
+    <path
+        android:pathData="M 35.0,65.2 C 43.8,74.2 64.2,74.2 73.0,65.2"
+        android:strokeColor="#000000"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+
+    <path
+        android:pathData="M 42.5,71.6 C 48.5,75.8 59.5,75.8 65.5,71.6"
+        android:strokeColor="#000000"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round" />
+
+</vector>

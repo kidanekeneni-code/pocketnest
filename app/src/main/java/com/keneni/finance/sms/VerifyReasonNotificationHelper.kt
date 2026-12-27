@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.keneni.finance.MainActivity
+import com.keneni.finance.R
 import com.keneni.finance.data.local.entity.VerifyReasonQueueEntity
 import com.keneni.finance.ui.util.V117Localization
 import java.util.Locale
@@ -85,7 +86,7 @@ object VerifyReasonNotificationHelper {
 
         if (redactDetails) {
             val builder = NotificationCompat.Builder(context, CHANNEL_ID_VERIFY_REASON)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notification_pocketnest)
                 .setContentTitle(v117.verifyNotificationLockedTitle)
                 .setContentText(v117.verifyNotificationLockedBody)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -158,7 +159,7 @@ object VerifyReasonNotificationHelper {
         ).build()
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID_VERIFY_REASON)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_notification_pocketnest)
             .setContentTitle(v117.verifyNotificationTitle(item.bankDisplayName, simLabel))
             .setContentText("$amtText$reasonText$balText")
             .setPriority(NotificationCompat.PRIORITY_MAX)

@@ -2088,7 +2088,7 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF080808)),
+                                    .background(Color(0xFF0C2A20)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Image(
