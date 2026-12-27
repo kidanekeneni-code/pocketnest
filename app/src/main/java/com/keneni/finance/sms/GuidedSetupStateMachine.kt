@@ -64,6 +64,25 @@ data class GuidedSetupSnapshot(
     val isComplete: Boolean
 )
 
+/**
+ * Result of pressing "I did it — check again" inside the permission guide.
+ */
+data class CheckAgainResult(
+    val step: GuidedSetupStep,
+    val nextStepIndex: Int,
+    val isGrantedNow: Boolean
+)
+
+/**
+ * Status row for reopening the visual permission guide from Settings > Permission guide.
+ */
+data class PermissionChecklistEntry(
+    val step: GuidedSetupStep,
+    val isGranted: Boolean,
+    val isSkipped: Boolean,
+    val isOptional: Boolean
+)
+
 object GuidedSetupStateMachine {
 
     /**
@@ -90,6 +109,18 @@ object GuidedSetupStateMachine {
         GuidedSetupStep.DONE -> true
     }
 
+    fun isPopupOptionalNoticeNeeded(step: GuidedSetupStep): Boolean =
+        step == GuidedSetupStep.OVERLAY || step == GuidedSetupStep.FULL_SCREEN_INTENT
+
+    fun completedStepCount(state: GuidedSetupDeviceState): Int =
+        applicableSteps(state.sdkInt).count { isStepSatisfied(it, state) }
+
+    fun progressFraction(snapshot: GuidedSetupSnapshot): Float {
+        if (snapshot.isComplete) return 1f
+        val total = snapshot.totalSteps.coerceAtLeast(1)
+        return ((snapshot.stepNumber - 1).toFloat() / total.toFloat()).coerceIn(0.08f, 1f)
+    }
+
     /**
      * Existing upgraded users who already granted SMS permission (or have completed setup previously)
      * must NOT be forced through first-open Guided Setup.
@@ -105,7 +136,7 @@ object GuidedSetupStateMachine {
         if (hasCompletedGuidedSetup) return false
         // Upgrading user who already has SMS granted or came from an earlier version with SMS granted
         if (hasReadSms) return false
-        if (lastHandledVersionCode in 1 until 24 && hasReadSms) return false
+        if (lastHandledVersionCode in 1 until 25 && hasReadSms) return false
         return true
     }
 
@@ -113,6 +144,9 @@ object GuidedSetupStateMachine {
      * Computes the snapshot for the Guided Setup screen.
      * Supports resuming from [savedStepIndex], auto-advancing past granted/auto-skipped steps,
      * and never looping or closing when a user denies a permission.
+     *
+     * v1.2.4: Automatically shows the prominent Restricted Settings guide after ANY SMS denial
+     * (retryable OR permanent/greyed-out) as well as when the user opens the help manually.
      */
     fun resolveSnapshot(
         state: GuidedSetupDeviceState,
@@ -146,8 +180,10 @@ object GuidedSetupStateMachine {
         val stepIdx = activeSteps.indexOf(resolvedStep)
         val isComplete = resolvedStep == GuidedSetupStep.DONE
         val stepNumber = if (isComplete) activeSteps.size else (stepIdx + 1).coerceAtLeast(1)
+        val smsDeniedAfterPrompt = state.hasPromptedSms && !state.hasReadSms
         val showRestricted = resolvedStep == GuidedSetupStep.SMS && (
             state.showRestrictedSettingsHelp ||
+                smsDeniedAfterPrompt ||
                 smsStatus == SmsPermissionStatus.PERMANENTLY_DENIED_OR_RESTRICTED
             )
 
@@ -164,6 +200,20 @@ object GuidedSetupStateMachine {
             isComplete = isComplete
         )
     }
+
+    /**
+     * Returns the full list of applicable permissions and their live status for reopening
+     * the visual guide from Settings > Permission guide (without mutating onboarding flags).
+     */
+    fun resolveForSettingsReopen(state: GuidedSetupDeviceState): List<PermissionChecklistEntry> =
+        applicableSteps(state.sdkInt).map { step ->
+            PermissionChecklistEntry(
+                step = step,
+                isGranted = isStepSatisfied(step, state),
+                isSkipped = step in state.skippedSteps,
+                isOptional = step.isOptional
+            )
+        }
 
     /**
      * Returns the next step index to persist after the user presses Skip or Continue on [step].
@@ -205,6 +255,29 @@ object GuidedSetupStateMachine {
     }
 
     /**
+     * Immediately re-checks OS permission status when the user taps "I did it — check again".
+     * - If granted now, advances cleanly past any already-satisfied/skipped steps.
+     * - If still off, remains on the exact same step without looping or exiting.
+     */
+    fun resolveCheckAgain(
+        step: GuidedSetupStep,
+        state: GuidedSetupDeviceState,
+        currentSavedIndex: Int
+    ): CheckAgainResult {
+        val grantedNow = isStepSatisfied(step, state)
+        val nextIndex = resolveAfterPermissionResult(
+            step = step,
+            state = state,
+            currentSavedIndex = currentSavedIndex
+        )
+        return CheckAgainResult(
+            step = step,
+            nextStepIndex = nextIndex,
+            isGrantedNow = grantedNow
+        )
+    }
+
+    /**
      * Returns the step index to store when returning from Android Settings (ON_RESUME).
      * Auto-advances when the user enabled the permission; otherwise stays calmly on the same step.
      */
@@ -225,3 +298,4 @@ object GuidedSetupStateMachine {
         return idx
     }
 }
+

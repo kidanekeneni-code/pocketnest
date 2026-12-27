@@ -73,6 +73,11 @@ jobs:
           echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
           echo "Decoded persistent signing keystore outside repository."
 
+      - name: Run unit tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build signed release APK
         env:
           POCKETNEST_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
@@ -83,20 +88,38 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Rename signed APK
+      - name: Prepare versioned and stable signed APKs
         run: |
           SRC_APK="app/build/outputs/apk/release/app-release.apk"
-          OUT_APK="PocketNest-v${{ steps.version.outputs.version }}.apk"
+          VERSIONED_APK="PocketNest-v${{ steps.version.outputs.version }}.apk"
+          STABLE_APK="PocketNest.apk"
           if [ ! -f "$SRC_APK" ]; then
             echo "::error::Expected signed release APK not found at $SRC_APK (unsigned builds are not permitted)."
             exit 1
           fi
-          cp "$SRC_APK" "$OUT_APK"
-          echo "Created $OUT_APK"
+          cp "$SRC_APK" "$VERSIONED_APK"
+          cp "$SRC_APK" "$STABLE_APK"
+          echo "Created $VERSIONED_APK and $STABLE_APK"
 
-      - name: Verify APK signature and metadata
+      - name: Verify APK signature, metadata, and identical checksums
         run: |
-          APK="PocketNest-v${{ steps.version.outputs.version }}.apk"
+          VERSIONED_APK="PocketNest-v${{ steps.version.outputs.version }}.apk"
+          STABLE_APK="PocketNest.apk"
+          if [ ! -f "$VERSIONED_APK" ] || [ ! -f "$STABLE_APK" ]; then
+            echo "::error::Both $VERSIONED_APK and $STABLE_APK must exist."
+            exit 1
+          fi
+
+          SUM_VERSIONED=$(sha256sum "$VERSIONED_APK" | awk '{print $1}')
+          SUM_STABLE=$(sha256sum "$STABLE_APK" | awk '{print $1}')
+          echo "$VERSIONED_APK SHA-256: $SUM_VERSIONED"
+          echo "$STABLE_APK SHA-256: $SUM_STABLE"
+          if [ -z "$SUM_VERSIONED" ] || [ "$SUM_VERSIONED" != "$SUM_STABLE" ]; then
+            echo "::error::SHA-256 mismatch between $VERSIONED_APK and $STABLE_APK!"
+            exit 1
+          fi
+
+          APK="$VERSIONED_APK"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
             echo "::error::Android SDK build-tools not found; cannot verify APK signature."
@@ -135,11 +158,13 @@ jobs:
             echo "VersionCode: $(apkanalyzer manifest version-code "$APK")"
           fi
 
-      - name: Upload APK artifact
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: PocketNest-v${{ steps.version.outputs.version }}
-          path: PocketNest-v${{ steps.version.outputs.version }}.apk
+          path: |
+            PocketNest-v${{ steps.version.outputs.version }}.apk
+            PocketNest.apk
 
       - name: Publish GitHub Release with APK
         if: github.ref == 'refs/heads/main'
@@ -149,9 +174,18 @@ jobs:
           name: PocketNest v${{ steps.version.outputs.version }}
           body: |
             PocketNest v${{ steps.version.outputs.version }} (versionCode ${{ steps.version.outputs.version_code }}) — offline Ethiopian Birr personal finance tracker.
-            Signed with the persistent PocketNest release key so all future updates install cleanly in place without deleting the app or losing data.
-            Note for users upgrading from v1.2.2 or earlier: those older builds used a temporary per-run debug key, so Android requires ONE last uninstall before installing v1.2.3 (back up your data first if needed). From v1.2.3 onwards, updates install directly over the existing app.
-          files: PocketNest-v${{ steps.version.outputs.version }}.apk
+
+            **Assets (identical signed APK):**
+            - `PocketNest-v${{ steps.version.outputs.version }}.apk` (versioned release)
+            - `PocketNest.apk` (stable always-latest filename)
+
+            **Stable download link:** https://github.com/kidanekeneni-code/pocketnest/releases/latest/download/PocketNest.apk
+
+            Signed with the persistent PocketNest release key so updates from v1.2.3+ install cleanly in place without deleting the app or losing data.
+            Note for users upgrading from v1.2.2 or earlier: those older builds used a temporary per-run debug key, so Android requires ONE last uninstall before installing v1.2.3+ (back up your data first if needed).
+          files: |
+            PocketNest-v${{ steps.version.outputs.version }}.apk
+            PocketNest.apk
 
       - name: Clean up decoded signing keystore
         if: always()

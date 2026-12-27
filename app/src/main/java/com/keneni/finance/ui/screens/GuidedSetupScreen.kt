@@ -1,12 +1,15 @@
 package com.keneni.finance.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,16 +29,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,8 +55,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.keneni.finance.security.AppLockSession
 import com.keneni.finance.sms.GuidedSetupDeviceState
 import com.keneni.finance.sms.GuidedSetupStateMachine
 import com.keneni.finance.sms.GuidedSetupStep
@@ -68,15 +80,24 @@ import com.keneni.finance.sms.SmsPermissionHelper
 import com.keneni.finance.sms.SmsPermissionStatus
 import com.keneni.finance.ui.components.FinanceCard
 import com.keneni.finance.ui.components.PaynoBackground
+import com.keneni.finance.ui.components.PermissionMockType
+import com.keneni.finance.ui.components.PermissionPhoneMock
+import com.keneni.finance.ui.components.TapBadge
 import com.keneni.finance.ui.theme.LocalFinanceColors
 import com.keneni.finance.ui.util.LocalV123Strings
 
 /**
- * First-open Guided Setup flow for PocketNest v1.2.3.
- * Guides new users smoothly through SMS, Notifications (Android 13+),
- * Overlay ("best popup"), and Full-screen intent (Android 14+) with big Allow buttons,
- * auto-advance on ON_RESUME / grant, honest Android Settings instructions,
- * restricted-settings helper, and zero loops or exits on Deny.
+ * PocketNest v1.2.4 Visual Permission Guide (used both for First-Open Setup and when reopened
+ * from Settings > Permission guide).
+ *
+ * Features:
+ * - Visual Compose-drawn phone-mock illustration per permission card
+ * - Numbered 1-2-3 tap steps + simple human "Why" (EN / AM / Wellega OM)
+ * - Big buttons opening the exact Android Settings screen (with safe App info fallback)
+ * - Auto-detection on ON_RESUME + prominent "I did it — check again" button
+ * - Auto-shown, prominent Restricted Settings card after ANY SMS denial (retryable or permanent)
+ * - Honest optional messaging for Overlay & Full-screen intent with equally clear Skip
+ * - Reopen mode from Settings that never mutates onboarding completion state
  */
 @Composable
 fun GuidedSetupScreen(
@@ -87,13 +108,19 @@ fun GuidedSetupScreen(
     onUpdateStepIndex: (Int) -> Unit,
     onSkipStep: (String, Int) -> Unit,
     onCompleteSetup: () -> Unit,
-    onSmsPermissionGranted: () -> Unit = {}
+    onSmsPermissionGranted: () -> Unit = {},
+    isReopenFromSettings: Boolean = false,
+    onCloseGuide: () -> Unit = onCompleteSetup
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val v123 = LocalV123Strings.current
     val financeColors = LocalFinanceColors.current
     val sdkInt = Build.VERSION.SDK_INT
+
+    if (isReopenFromSettings) {
+        BackHandler { onCloseGuide() }
+    }
 
     val skippedSteps = remember(savedSkippedStepNames) {
         savedSkippedStepNames.mapNotNull { raw ->
@@ -109,8 +136,32 @@ fun GuidedSetupScreen(
     var canFullScreen by remember { mutableStateOf(SmsPermissionHelper.canUseFullScreenIntent(context)) }
     var hasPromptedSmsLocal by remember(hasPromptedSmsBefore) { mutableStateOf(hasPromptedSmsBefore) }
     var hasPromptedNotifLocal by remember { mutableStateOf(false) }
-    var showRestrictedHelp by remember { mutableStateOf(false) }
+    var showRestrictedHelpManual by remember { mutableStateOf(false) }
     var triggeredGrantedScan by remember { mutableStateOf(false) }
+    var checkAgainFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val activeSteps = remember(sdkInt) { GuidedSetupStateMachine.applicableSteps(sdkInt) }
+
+    // Local step index for Settings > Permission guide reopen mode so we never mutate persisted onboarding state
+    var settingsSelectedIndex by rememberSaveable {
+        val initialDevice = GuidedSetupDeviceState(
+            sdkInt = sdkInt,
+            hasReadSms = hasReadSms,
+            hasReceiveSms = hasReceiveSms,
+            hasNotificationPermission = hasNotif,
+            canDrawOverlays = canOverlay,
+            canUseFullScreenIntent = canFullScreen,
+            hasPromptedSms = hasPromptedSmsLocal,
+            smsShouldShowRationale = smsRationale,
+            hasPromptedNotification = hasPromptedNotifLocal,
+            skippedSteps = emptySet(),
+            showRestrictedSettingsHelp = false
+        )
+        val firstMissing = activeSteps.indexOfFirst { !GuidedSetupStateMachine.isStepSatisfied(it, initialDevice) }
+        mutableIntStateOf(if (firstMissing >= 0) firstMissing else 0)
+    }
+
+    val effectiveStepIndex = if (isReopenFromSettings) settingsSelectedIndex else savedStepIndex
 
     fun refreshDeviceState(): GuidedSetupDeviceState {
         hasReadSms = SmsPermissionHelper.hasReadSmsPermission(context)
@@ -129,8 +180,8 @@ fun GuidedSetupScreen(
             hasPromptedSms = hasPromptedSmsLocal,
             smsShouldShowRationale = smsRationale,
             hasPromptedNotification = hasPromptedNotifLocal,
-            skippedSteps = skippedSteps,
-            showRestrictedSettingsHelp = showRestrictedHelp
+            skippedSteps = if (isReopenFromSettings) emptySet() else skippedSteps,
+            showRestrictedSettingsHelp = showRestrictedHelpManual
         )
     }
 
@@ -144,20 +195,32 @@ fun GuidedSetupScreen(
         hasPromptedSms = hasPromptedSmsLocal,
         smsShouldShowRationale = smsRationale,
         hasPromptedNotification = hasPromptedNotifLocal,
-        skippedSteps = skippedSteps,
-        showRestrictedSettingsHelp = showRestrictedHelp
+        skippedSteps = if (isReopenFromSettings) emptySet() else skippedSteps,
+        showRestrictedSettingsHelp = showRestrictedHelpManual
     )
 
-    val snapshot = remember(deviceState, savedStepIndex) {
+    val snapshot = remember(deviceState, effectiveStepIndex, isReopenFromSettings) {
         GuidedSetupStateMachine.resolveSnapshot(
             state = deviceState,
-            savedStepIndex = savedStepIndex,
-            autoAdvancePastCurrent = true
+            savedStepIndex = effectiveStepIndex,
+            autoAdvancePastCurrent = !isReopenFromSettings
         )
     }
 
+    val doneCount = remember(deviceState) {
+        GuidedSetupStateMachine.completedStepCount(deviceState)
+    }
+
+    fun persistOrSelectStepIndex(nextIdx: Int) {
+        if (isReopenFromSettings) {
+            settingsSelectedIndex = nextIdx.coerceIn(0, (activeSteps.size - 1).coerceAtLeast(0))
+        } else {
+            onUpdateStepIndex(nextIdx)
+        }
+    }
+
     // Refresh permissions whenever returning from a system dialog or Android Settings screen
-    DisposableEffect(lifecycleOwner, savedStepIndex, skippedSteps, hasPromptedSmsLocal) {
+    DisposableEffect(lifecycleOwner, effectiveStepIndex, skippedSteps, hasPromptedSmsLocal, isReopenFromSettings) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val updated = refreshDeviceState()
@@ -165,9 +228,17 @@ fun GuidedSetupScreen(
                     triggeredGrantedScan = true
                     onSmsPermissionGranted()
                 }
-                val resumedIdx = GuidedSetupStateMachine.resolveOnResume(updated, savedStepIndex)
-                if (resumedIdx != savedStepIndex) {
-                    onUpdateStepIndex(resumedIdx)
+                if (!isReopenFromSettings) {
+                    val resumedIdx = GuidedSetupStateMachine.resolveOnResume(updated, effectiveStepIndex)
+                    if (resumedIdx != effectiveStepIndex) {
+                        checkAgainFeedback = null
+                        onUpdateStepIndex(resumedIdx)
+                    }
+                } else {
+                    val currentStep = activeSteps.getOrNull(effectiveStepIndex)
+                    if (currentStep != null && GuidedSetupStateMachine.isStepSatisfied(currentStep, updated)) {
+                        checkAgainFeedback = true to v123.setupCheckAgainGrantedNote
+                    }
                 }
             }
         }
@@ -175,9 +246,10 @@ fun GuidedSetupScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Persist auto-advanced index gently if step is already satisfied (e.g. upgrading or partial state)
     LaunchedEffect(snapshot.isComplete) {
-        if (snapshot.isComplete && savedStepIndex == 0 && GuidedSetupStateMachine.isStepSatisfied(GuidedSetupStep.SMS, deviceState)) {
+        if (!isReopenFromSettings && snapshot.isComplete && savedStepIndex == 0 &&
+            GuidedSetupStateMachine.isStepSatisfied(GuidedSetupStep.SMS, deviceState)
+        ) {
             if (!triggeredGrantedScan) {
                 triggeredGrantedScan = true
                 onSmsPermissionGranted()
@@ -198,20 +270,18 @@ fun GuidedSetupScreen(
         val nextIdx = GuidedSetupStateMachine.resolveAfterPermissionResult(
             step = GuidedSetupStep.SMS,
             state = updated,
-            currentSavedIndex = savedStepIndex
+            currentSavedIndex = effectiveStepIndex
         )
         if (!updated.hasReadSms) {
-            val smsStatus = SmsPermissionHelper.resolveSmsPermissionStatus(
-                hasReadSms = updated.hasReadSms,
-                hasReceiveSms = updated.hasReceiveSms,
-                hasPromptedBefore = true,
-                shouldShowRationale = updated.smsShouldShowRationale
-            )
-            if (smsStatus == SmsPermissionStatus.PERMANENTLY_DENIED_OR_RESTRICTED) {
-                showRestrictedHelp = true
-            }
+            // Auto-show prominent Restricted Settings help on ANY SMS denial (retryable or permanent)
+            showRestrictedHelpManual = true
+            checkAgainFeedback = false to v123.setupCheckAgainStillOffNote
+        } else {
+            checkAgainFeedback = true to v123.setupCheckAgainGrantedNote
         }
-        onUpdateStepIndex(nextIdx)
+        if (!isReopenFromSettings) {
+            onUpdateStepIndex(nextIdx)
+        }
     }
 
     val notificationLauncher = rememberLauncherForActivityResult(
@@ -222,14 +292,43 @@ fun GuidedSetupScreen(
         val nextIdx = GuidedSetupStateMachine.resolveAfterPermissionResult(
             step = GuidedSetupStep.NOTIFICATIONS,
             state = updated,
-            currentSavedIndex = savedStepIndex
+            currentSavedIndex = effectiveStepIndex
         )
-        onUpdateStepIndex(nextIdx)
+        checkAgainFeedback = if (updated.hasNotificationPermission) {
+            true to v123.setupCheckAgainGrantedNote
+        } else {
+            false to v123.setupCheckAgainStillOffNote
+        }
+        if (!isReopenFromSettings) {
+            onUpdateStepIndex(nextIdx)
+        }
     }
 
-    fun safeLaunchIntent(intent: android.content.Intent) {
+    fun safeLaunchIntent(intent: Intent) {
+        AppLockSession.beginExternalFlow()
         runCatching { context.startActivity(intent) }.onFailure {
             runCatching { context.startActivity(SmsPermissionHelper.createAppDetailsSettingsIntent(context)) }
+        }
+    }
+
+    fun handleCheckAgain(step: GuidedSetupStep) {
+        val updated = refreshDeviceState()
+        if (updated.hasReadSms && !triggeredGrantedScan) {
+            triggeredGrantedScan = true
+            onSmsPermissionGranted()
+        }
+        val result = GuidedSetupStateMachine.resolveCheckAgain(
+            step = step,
+            state = updated,
+            currentSavedIndex = effectiveStepIndex
+        )
+        checkAgainFeedback = if (result.isGrantedNow) {
+            true to v123.setupCheckAgainGrantedNote
+        } else {
+            false to v123.setupCheckAgainStillOffNote
+        }
+        if (!isReopenFromSettings && result.nextStepIndex != effectiveStepIndex) {
+            onUpdateStepIndex(result.nextStepIndex)
         }
     }
 
@@ -244,30 +343,52 @@ fun GuidedSetupScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = 580.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header + Step Counter
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Header + Step Counter + Back button (in Settings reopen mode)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = v123.setupTitle,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (isReopenFromSettings) {
+                                IconButton(
+                                    onClick = onCloseGuide,
+                                    modifier = Modifier.testTag("guided_setup_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = v123.setupBackToSettingsButton,
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
+                            Text(
+                                text = v123.setupTitle,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
                         ) {
                             Text(
-                                text = v123.setupStepCounter(snapshot.stepNumber, snapshot.totalSteps),
+                                text = if (isReopenFromSettings) {
+                                    v123.setupChecklistDoneCountFormat(doneCount, snapshot.totalSteps)
+                                } else {
+                                    v123.setupStepCounter(snapshot.stepNumber, snapshot.totalSteps)
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
@@ -276,16 +397,22 @@ fun GuidedSetupScreen(
                             )
                         }
                     }
+
                     Text(
-                        text = v123.setupSubtitle,
+                        text = if (isReopenFromSettings) {
+                            v123.settingsPermissionGuideReopenSubtitle
+                        } else {
+                            v123.setupSubtitle
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val progressFraction = if (snapshot.isComplete) {
-                        1f
+
+                    // Visual progress dots + bar
+                    val progressFraction = if (isReopenFromSettings) {
+                        (doneCount.toFloat() / snapshot.totalSteps.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                     } else {
-                        ((snapshot.stepNumber - 1).toFloat() / snapshot.totalSteps.coerceAtLeast(1)).coerceIn(0.08f, 1f)
+                        GuidedSetupStateMachine.progressFraction(snapshot)
                     }
                     LinearProgressIndicator(
                         progress = { progressFraction },
@@ -297,9 +424,101 @@ fun GuidedSetupScreen(
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         strokeCap = StrokeCap.Round
                     )
+
+                    // Step indicator pills with checkmarks (tappable in Settings reopen mode)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        snapshot.activeSteps.forEachIndexed { idx, step ->
+                            val satisfied = GuidedSetupStateMachine.isStepSatisfied(step, deviceState)
+                            val isCurrent = !snapshot.isComplete && step == snapshot.currentStep
+                            val pillColor = when {
+                                satisfied -> MaterialTheme.colorScheme.primary
+                                isCurrent -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.outlineVariant
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = when {
+                                    satisfied -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    isCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
+                                border = BorderStroke(if (isCurrent) 2.dp else 1.dp, pillColor),
+                                modifier = if (isReopenFromSettings) {
+                                    Modifier
+                                        .size(48.dp)
+                                        .clickable {
+                                            checkAgainFeedback = null
+                                            settingsSelectedIndex = idx
+                                        }
+                                        .testTag("guided_setup_dot_${step.name.lowercase()}")
+                                } else {
+                                    Modifier.size(32.dp)
+                                }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (satisfied) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = v123.setupGrantedBadge,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "${idx + 1}",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
-                // Active step card
+                // Inline feedback after tapping "I did it — check again" or returning
+                checkAgainFeedback?.let { (isPositive, message) ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isPositive) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isPositive) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("guided_setup_check_again_feedback")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPositive) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = if (isPositive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                // Active visual step card
                 AnimatedContent(
                     targetState = snapshot.currentStep,
                     label = "guided_setup_step_content"
@@ -307,11 +526,17 @@ fun GuidedSetupScreen(
                     when (step) {
                         GuidedSetupStep.SMS -> SetupStepCard(
                             icon = Icons.Rounded.Sms,
+                            mockType = PermissionMockType.SMS_DIALOG,
                             badgeText = if (hasReadSms) v123.setupGrantedBadge else v123.setupRequiredBadge,
                             badgeIsPositive = hasReadSms,
                             badgeIsOptional = false,
                             title = v123.setupSmsTitle,
-                            body = v123.setupSmsBody,
+                            whyText = v123.setupSmsWhy,
+                            numberedSteps = listOf(
+                                v123.setupSmsStep1,
+                                v123.setupSmsStep2,
+                                v123.setupSmsStep3
+                            ),
                             helperNote = when {
                                 snapshot.smsStatus == SmsPermissionStatus.PARTIAL_READ_ONLY -> v123.setupSmsPartialGrantedNote
                                 else -> v123.setupSmsAllowHint
@@ -319,16 +544,25 @@ fun GuidedSetupScreen(
                             primaryLabel = v123.setupAllowButton,
                             primaryTag = "guided_setup_sms_allow_button",
                             onPrimaryClick = {
+                                checkAgainFeedback = null
                                 hasPromptedSmsLocal = true
                                 onMarkSmsPrompted()
-                                smsLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.READ_SMS,
-                                        Manifest.permission.RECEIVE_SMS
+                                AppLockSession.beginExternalFlow()
+                                runCatching {
+                                    smsLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_SMS,
+                                            Manifest.permission.RECEIVE_SMS
+                                        )
                                     )
-                                )
+                                }.onFailure {
+                                    showRestrictedHelpManual = true
+                                    checkAgainFeedback = false to v123.setupCheckAgainStillOffNote
+                                }
                             },
-                            secondaryLabel = if (snapshot.smsStatus == SmsPermissionStatus.PARTIAL_READ_ONLY) {
+                            checkAgainTag = "guided_setup_sms_check_again_button",
+                            onCheckAgainClick = { handleCheckAgain(GuidedSetupStep.SMS) },
+                            secondaryLabel = if (snapshot.smsStatus == SmsPermissionStatus.PARTIAL_READ_ONLY && !isReopenFromSettings) {
                                 v123.setupContinueButton
                             } else {
                                 null
@@ -336,115 +570,123 @@ fun GuidedSetupScreen(
                             secondaryTag = "guided_setup_sms_continue_button",
                             onSecondaryClick = {
                                 val nextIdx = GuidedSetupStateMachine.nextStepIndexAfter(GuidedSetupStep.SMS, sdkInt)
-                                onUpdateStepIndex(nextIdx)
+                                persistOrSelectStepIndex(nextIdx)
                             },
                             extraContent = {
-                                // Always offer "Allow is greyed out?" helper + auto-expand when restricted
-                                TextButton(
-                                    onClick = { showRestrictedHelp = !showRestrictedHelp },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("guided_setup_restricted_help_link")
-                                ) {
-                                    Text(
-                                        text = v123.setupRestrictedLink,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                if (showRestrictedHelp || snapshot.showRestrictedSettingsGuide) {
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.10f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                                val showRestricted = showRestrictedHelpManual || snapshot.showRestrictedSettingsGuide
+                                if (!showRestricted) {
+                                    TextButton(
+                                        onClick = { showRestrictedHelpManual = true },
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("guided_setup_restricted_card")
+                                            .heightIn(min = 48.dp)
+                                            .testTag("guided_setup_restricted_help_link")
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = v123.setupRestrictedTitle,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = v123.setupRestrictedSteps,
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            OutlinedButton(
-                                                onClick = { safeLaunchIntent(SmsPermissionHelper.createAppDetailsSettingsIntent(context)) },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("guided_setup_open_app_info_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Settings,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(v123.setupOpenAppInfoButton)
-                                            }
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Security,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = v123.setupRestrictedLink,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
                                     }
+                                }
+                                if (showRestricted) {
+                                    RestrictedSettingsProminentCard(
+                                        onOpenAppInfo = {
+                                            safeLaunchIntent(SmsPermissionHelper.createAppDetailsSettingsIntent(context))
+                                        }
+                                    )
                                 }
                             }
                         )
 
                         GuidedSetupStep.NOTIFICATIONS -> SetupStepCard(
                             icon = Icons.Rounded.NotificationsActive,
+                            mockType = PermissionMockType.NOTIFICATIONS_DIALOG,
                             badgeText = if (hasNotif) v123.setupGrantedBadge else v123.setupRequiredBadge,
                             badgeIsPositive = hasNotif,
                             badgeIsOptional = false,
                             title = v123.setupNotifTitle,
-                            body = v123.setupNotifBody,
+                            whyText = v123.setupNotifWhy,
+                            numberedSteps = listOf(
+                                v123.setupNotifStep1,
+                                v123.setupNotifStep2,
+                                v123.setupNotifStep3
+                            ),
                             helperNote = if (hasPromptedNotifLocal && !hasNotif) v123.setupNotifDeniedNote else null,
-                            primaryLabel = v123.setupAllowButton,
+                            primaryLabel = if (hasPromptedNotifLocal && !hasNotif) {
+                                v123.setupOpenSettingsButton
+                            } else {
+                                v123.setupAllowButton
+                            },
+                            primaryIcon = if (hasPromptedNotifLocal && !hasNotif) Icons.AutoMirrored.Rounded.OpenInNew else null,
                             primaryTag = "guided_setup_notif_allow_button",
                             onPrimaryClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                checkAgainFeedback = null
+                                if (hasPromptedNotifLocal && !hasNotif) {
+                                    safeLaunchIntent(SmsPermissionHelper.createAppNotificationSettingsIntent(context))
+                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     hasPromptedNotifLocal = true
-                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
+                                    AppLockSession.beginExternalFlow()
+                                    runCatching {
+                                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }.onFailure {
+                                        safeLaunchIntent(SmsPermissionHelper.createAppNotificationSettingsIntent(context))
+                                    }
+                                } else if (!isReopenFromSettings) {
                                     onUpdateStepIndex(GuidedSetupStateMachine.nextStepIndexAfter(GuidedSetupStep.NOTIFICATIONS, sdkInt))
                                 }
                             },
-                            secondaryLabel = if (hasPromptedNotifLocal && !hasNotif) v123.setupOpenSettingsButton else v123.setupSkipButton,
+                            checkAgainTag = "guided_setup_notif_check_again_button",
+                            onCheckAgainClick = { handleCheckAgain(GuidedSetupStep.NOTIFICATIONS) },
+                            secondaryLabel = if (!isReopenFromSettings) {
+                                if (hasPromptedNotifLocal && !hasNotif) v123.setupSkipButton else v123.setupOpenSettingsButton
+                            } else {
+                                null
+                            },
                             secondaryTag = "guided_setup_notif_secondary_button",
                             onSecondaryClick = {
                                 if (hasPromptedNotifLocal && !hasNotif) {
-                                    safeLaunchIntent(SmsPermissionHelper.createAppNotificationSettingsIntent(context))
-                                } else {
                                     val nextIdx = GuidedSetupStateMachine.nextStepIndexAfter(GuidedSetupStep.NOTIFICATIONS, sdkInt)
                                     onSkipStep(GuidedSetupStep.NOTIFICATIONS.name, nextIdx)
+                                } else {
+                                    safeLaunchIntent(SmsPermissionHelper.createAppNotificationSettingsIntent(context))
                                 }
                             }
                         )
 
                         GuidedSetupStep.OVERLAY -> SetupStepCard(
                             icon = Icons.Rounded.Layers,
+                            mockType = PermissionMockType.OVERLAY_TOGGLE,
                             badgeText = if (canOverlay) v123.setupGrantedBadge else v123.setupOptionalBestPopupBadge,
                             badgeIsPositive = canOverlay,
                             badgeIsOptional = !canOverlay,
+                            showOptionalPopupBanner = GuidedSetupStateMachine.isPopupOptionalNoticeNeeded(step) && !canOverlay,
                             title = v123.setupOverlayTitle,
-                            body = v123.setupOverlayBody,
-                            numberedGuide = v123.setupOverlaySteps,
+                            whyText = v123.setupOverlayWhy,
+                            numberedSteps = listOf(
+                                v123.setupOverlayStep1,
+                                v123.setupOverlayStep2,
+                                v123.setupOverlayStep3
+                            ),
                             helperNote = v123.setupOverlayHonestNote,
                             primaryLabel = v123.setupOpenSettingsButton,
-                            primaryIcon = Icons.Rounded.OpenInNew,
+                            primaryIcon = Icons.AutoMirrored.Rounded.OpenInNew,
                             primaryTag = "guided_setup_overlay_settings_button",
                             onPrimaryClick = {
+                                checkAgainFeedback = null
                                 safeLaunchIntent(SmsPermissionHelper.createOverlaySettingsIntent(context))
                             },
-                            secondaryLabel = v123.setupSkipButton,
+                            checkAgainTag = "guided_setup_overlay_check_again_button",
+                            onCheckAgainClick = { handleCheckAgain(GuidedSetupStep.OVERLAY) },
+                            secondaryLabel = if (!isReopenFromSettings) v123.setupSkipButton else null,
                             secondaryTag = "guided_setup_overlay_skip_button",
                             onSecondaryClick = {
+                                checkAgainFeedback = null
                                 val nextIdx = GuidedSetupStateMachine.nextStepIndexAfter(GuidedSetupStep.OVERLAY, sdkInt)
                                 onSkipStep(GuidedSetupStep.OVERLAY.name, nextIdx)
                             }
@@ -452,22 +694,32 @@ fun GuidedSetupScreen(
 
                         GuidedSetupStep.FULL_SCREEN_INTENT -> SetupStepCard(
                             icon = Icons.Rounded.Smartphone,
+                            mockType = PermissionMockType.FULL_SCREEN_TOGGLE,
                             badgeText = if (canFullScreen) v123.setupGrantedBadge else v123.setupOptionalBestPopupBadge,
                             badgeIsPositive = canFullScreen,
                             badgeIsOptional = !canFullScreen,
+                            showOptionalPopupBanner = GuidedSetupStateMachine.isPopupOptionalNoticeNeeded(step) && !canFullScreen,
                             title = v123.setupFullScreenTitle,
-                            body = v123.setupFullScreenBody,
-                            numberedGuide = v123.setupFullScreenSteps,
+                            whyText = v123.setupFullScreenWhy,
+                            numberedSteps = listOf(
+                                v123.setupFullScreenStep1,
+                                v123.setupFullScreenStep2,
+                                v123.setupFullScreenStep3
+                            ),
                             helperNote = v123.setupFullScreenHonestNote,
                             primaryLabel = v123.setupOpenSettingsButton,
-                            primaryIcon = Icons.Rounded.OpenInNew,
+                            primaryIcon = Icons.AutoMirrored.Rounded.OpenInNew,
                             primaryTag = "guided_setup_fullscreen_settings_button",
                             onPrimaryClick = {
+                                checkAgainFeedback = null
                                 safeLaunchIntent(SmsPermissionHelper.createFullScreenIntentSettingsIntent(context))
                             },
-                            secondaryLabel = v123.setupSkipButton,
+                            checkAgainTag = "guided_setup_fullscreen_check_again_button",
+                            onCheckAgainClick = { handleCheckAgain(GuidedSetupStep.FULL_SCREEN_INTENT) },
+                            secondaryLabel = if (!isReopenFromSettings) v123.setupSkipButton else null,
                             secondaryTag = "guided_setup_fullscreen_skip_button",
                             onSecondaryClick = {
+                                checkAgainFeedback = null
                                 val nextIdx = GuidedSetupStateMachine.nextStepIndexAfter(GuidedSetupStep.FULL_SCREEN_INTENT, sdkInt)
                                 onSkipStep(GuidedSetupStep.FULL_SCREEN_INTENT.name, nextIdx)
                             }
@@ -518,7 +770,7 @@ fun GuidedSetupScreen(
                                     }
                                 }
                                 Button(
-                                    onClick = onCompleteSetup,
+                                    onClick = if (isReopenFromSettings) onCloseGuide else onCompleteSetup,
                                     shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.primary,
@@ -530,7 +782,7 @@ fun GuidedSetupScreen(
                                         .testTag("guided_setup_finish_button")
                                 ) {
                                     Text(
-                                        text = v123.setupFinishButton,
+                                        text = if (isReopenFromSettings) v123.setupBackToSettingsButton else v123.setupFinishButton,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                                     )
                                 }
@@ -539,14 +791,15 @@ fun GuidedSetupScreen(
                     }
                 }
 
-                // Compact checklist summary below active card so users always see what's left
+                // Live checklist below active card (tappable in Settings reopen mode to inspect any step)
+                val checklistEntries = remember(deviceState) {
+                    GuidedSetupStateMachine.resolveForSettingsReopen(deviceState)
+                }
                 FinanceCard(contentPadding = 14.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        snapshot.activeSteps.forEachIndexed { idx, step ->
-                            val satisfied = GuidedSetupStateMachine.isStepSatisfied(step, deviceState)
-                            val skipped = step in skippedSteps
-                            val isCurrent = step == snapshot.currentStep
-                            val label = when (step) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        checklistEntries.forEachIndexed { idx, entry ->
+                            val isCurrent = !snapshot.isComplete && entry.step == snapshot.currentStep
+                            val label = when (entry.step) {
                                 GuidedSetupStep.SMS -> v123.setupSmsTitle
                                 GuidedSetupStep.NOTIFICATIONS -> v123.setupNotifTitle
                                 GuidedSetupStep.OVERLAY -> v123.setupOverlayTitle
@@ -554,15 +807,35 @@ fun GuidedSetupScreen(
                                 GuidedSetupStep.DONE -> v123.setupDoneTitle
                             }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                        else MaterialTheme.colorScheme.surface
+                                    )
+                                    .then(
+                                        if (isReopenFromSettings) {
+                                            Modifier
+                                                .clickable {
+                                                    checkAgainFeedback = null
+                                                    settingsSelectedIndex = idx
+                                                }
+                                                .testTag("guided_setup_checklist_${entry.step.name.lowercase()}")
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = if (satisfied) v123.setupGrantedBadge else label,
+                                    contentDescription = if (entry.isGranted) v123.setupGrantedBadge else label,
                                     tint = when {
-                                        satisfied -> MaterialTheme.colorScheme.primary
+                                        entry.isGranted -> MaterialTheme.colorScheme.primary
                                         isCurrent -> MaterialTheme.colorScheme.onSurface
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                                     },
@@ -573,7 +846,7 @@ fun GuidedSetupScreen(
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
                                     ),
-                                    color = if (isCurrent || satisfied) {
+                                    color = if (isCurrent || entry.isGranted) {
                                         MaterialTheme.colorScheme.onSurface
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -582,14 +855,14 @@ fun GuidedSetupScreen(
                                 )
                                 Text(
                                     text = when {
-                                        satisfied -> v123.setupGrantedBadge
-                                        skipped -> v123.setupSkipButton
-                                        step.isOptional -> v123.setupOptionalBestPopupBadge
+                                        entry.isGranted -> v123.setupGrantedBadge
+                                        entry.isSkipped -> v123.setupSkipButton
+                                        entry.isOptional -> v123.setupOptionalBestPopupBadge
                                         else -> v123.setupRequiredBadge
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = when {
-                                        satisfied -> MaterialTheme.colorScheme.primary
+                                        entry.isGranted -> MaterialTheme.colorScheme.primary
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
@@ -598,8 +871,19 @@ fun GuidedSetupScreen(
                     }
                 }
 
-                // Bottom escape hatch so user is never trapped on any device
-                if (!snapshot.isComplete) {
+                // Bottom escape hatch (First-Open Setup) or Back to Settings button (Reopen mode)
+                if (isReopenFromSettings) {
+                    OutlinedButton(
+                        onClick = onCloseGuide,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("guided_setup_bottom_back_button")
+                    ) {
+                        Text(v123.setupBackToSettingsButton)
+                    }
+                } else if (!snapshot.isComplete) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center
@@ -611,7 +895,7 @@ fun GuidedSetupScreen(
                                 .testTag("guided_setup_finish_later_button")
                         ) {
                             Text(
-                                text = v123.setupSkipButton,
+                                text = v123.setupFinishLaterButton,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -624,27 +908,141 @@ fun GuidedSetupScreen(
 }
 
 @Composable
+private fun RestrictedSettingsProminentCard(
+    onOpenAppInfo: () -> Unit
+) {
+    val v123 = LocalV123Strings.current
+    val accent = MaterialTheme.colorScheme.tertiary
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = accent.copy(alpha = 0.11f),
+        border = BorderStroke(1.8.dp, accent.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("guided_setup_restricted_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accent.copy(alpha = 0.22f)
+                ) {
+                    Text(
+                        text = v123.setupRestrictedAutoShownBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = v123.setupRestrictedTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Text(
+                text = v123.setupRestrictedWhyNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // 3-panel Compose-drawn phone mock showing App info -> ⋮ -> Allow restricted settings -> Allow
+            PermissionPhoneMock(type = PermissionMockType.RESTRICTED_SETTINGS)
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                NumberedStepRow("1", v123.setupRestrictedStep1, accent)
+                NumberedStepRow("2", v123.setupRestrictedStep2, accent)
+                NumberedStepRow("3", v123.setupRestrictedStep3, MaterialTheme.colorScheme.primary)
+            }
+
+            Button(
+                onClick = onOpenAppInfo,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = MaterialTheme.colorScheme.onTertiary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .testTag("guided_setup_open_app_info_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = v123.setupOpenAppInfoButton,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumberedStepRow(
+    number: String,
+    text: String,
+    badgeColor: androidx.compose.ui.graphics.Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        TapBadge(
+            number = number,
+            color = badgeColor,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
 private fun SetupStepCard(
     icon: ImageVector,
+    mockType: PermissionMockType,
     badgeText: String,
     badgeIsPositive: Boolean,
     badgeIsOptional: Boolean,
     title: String,
-    body: String,
-    numberedGuide: String? = null,
+    whyText: String,
+    numberedSteps: List<String>,
+    showOptionalPopupBanner: Boolean = false,
     helperNote: String? = null,
     primaryLabel: String,
     primaryIcon: ImageVector? = null,
     primaryTag: String,
     onPrimaryClick: () -> Unit,
+    checkAgainTag: String,
+    onCheckAgainClick: () -> Unit,
     secondaryLabel: String? = null,
     secondaryTag: String = "",
     onSecondaryClick: (() -> Unit)? = null,
     extraContent: (@Composable () -> Unit)? = null
 ) {
+    val v123 = LocalV123Strings.current
     val financeColors = LocalFinanceColors.current
-    FinanceCard(contentPadding = 20.dp) {
+    FinanceCard(contentPadding = 18.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Card header: icon + Required/Optional/Allowed pill + title
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -691,25 +1089,76 @@ private fun SetupStepCard(
                 }
             }
 
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            if (!numberedGuide.isNullOrBlank()) {
+            // Honest optional popup banner
+            if (showOptionalPopupBanner) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                     border = BorderStroke(1.dp, financeColors.cardBorder),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("guided_setup_optional_popup_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp).padding(top = 1.dp)
+                        )
+                        Text(
+                            text = v123.setupPopupOptionalBanner,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Compose-drawn mini phone-mock illustration
+            PermissionPhoneMock(type = mockType)
+
+            // Short human "Why"
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = v123.setupWhyLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = whyText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            // Numbered 1-2-3 tap list
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, financeColors.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = numberedGuide,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(14.dp)
+                        text = v123.setupHowToAllowLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    numberedSteps.forEachIndexed { index, stepText ->
+                        NumberedStepRow(
+                            number = "${index + 1}",
+                            text = stepText,
+                            badgeColor = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
 
@@ -721,6 +1170,7 @@ private fun SetupStepCard(
                 )
             }
 
+            // Primary action button (Allow now / Open exact Settings)
             Button(
                 onClick = onPrimaryClick,
                 shape = RoundedCornerShape(14.dp),
@@ -747,10 +1197,31 @@ private fun SetupStepCard(
                 )
             }
 
+            // Big "I did it — check again" immediate re-check button
+            OutlinedButton(
+                onClick = onCheckAgainClick,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag(checkAgainTag)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = v123.setupCheckAgainButton,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+            }
+
+            // Optional Skip for now / secondary action
             if (secondaryLabel != null && onSecondaryClick != null) {
-                OutlinedButton(
+                TextButton(
                     onClick = onSecondaryClick,
-                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -758,7 +1229,8 @@ private fun SetupStepCard(
                 ) {
                     Text(
                         text = secondaryLabel,
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

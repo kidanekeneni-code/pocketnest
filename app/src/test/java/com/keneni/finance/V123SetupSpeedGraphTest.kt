@@ -48,7 +48,7 @@ import org.robolectric.annotation.Config
  * 5. v1.2.3 / versionCode 24 & EN/AM/OM strings.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [35])
 class V123SetupSpeedGraphTest {
 
     private lateinit var context: Context
@@ -113,7 +113,8 @@ class V123SetupSpeedGraphTest {
         val retrySnap = GuidedSetupStateMachine.resolveSnapshot(deniedRetry, afterDenyIdx)
         assertEquals(GuidedSetupStep.SMS, retrySnap.currentStep)
         assertFalse(retrySnap.isComplete)
-        assertFalse(retrySnap.showRestrictedSettingsGuide)
+        // v1.2.4: Restricted Settings guide now auto-shows after ANY SMS denial (retryable or permanent)
+        assertTrue(retrySnap.showRestrictedSettingsGuide)
 
         val permanentlyDenied = deniedRetry.copy(smsShouldShowRationale = false)
         val restrictedSnap = GuidedSetupStateMachine.resolveSnapshot(permanentlyDenied, 0)
@@ -418,9 +419,9 @@ class V123SetupSpeedGraphTest {
     @Test
     fun version123AndAllThreeLanguagesExist() {
         assertEquals("com.keneni.finance", BuildConfig.APPLICATION_ID)
-        assertEquals("1.2.3", BuildConfig.VERSION_NAME)
-        assertEquals(24, BuildConfig.VERSION_CODE)
-        assertEquals(24, FinanceApplication.CURRENT_APP_VERSION_CODE)
+        assertEquals("1.2.4", BuildConfig.VERSION_NAME)
+        assertEquals(25, BuildConfig.VERSION_CODE)
+        assertEquals(25, FinanceApplication.CURRENT_APP_VERSION_CODE)
         assertEquals(5000, SmsInboxScanner.DEFAULT_MAX_MESSAGES_TO_INSPECT)
 
         listOf("en", "am", "om").forEach { lang ->

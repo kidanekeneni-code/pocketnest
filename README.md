@@ -1,4 +1,4 @@
-# PocketNest (v1.2.3)
+# PocketNest (v1.2.4)
 
 By Keneni Kidane.
 
@@ -12,11 +12,38 @@ By Keneni Kidane.
 
 **PocketNest** is designed to deliver crystal-clear visibility into your personal cashflow without complexity, account logins, subscriptions, or cloud tracking. All financial records and settings reside exclusively on your physical device.
 
-- **Application ID**: `com.keneni.finance` *(kept unchanged so v1.2.3 updates seamlessly over v1.2.2 with all local data preserved)*
-- **Version**: `1.2.3` (versionCode `24`)
+- **Application ID**: `com.keneni.finance` *(kept unchanged so v1.2.4 updates seamlessly over v1.2.3+ with all local data preserved)*
+- **Version**: `1.2.4` (versionCode `25`)
+- **Latest Download (always-latest stable link)**: [`PocketNest.apk`](https://github.com/kidanekeneni-code/pocketnest/releases/latest/download/PocketNest.apk) *(identical signed APK to `PocketNest-v1.2.4.apk`, SHA-256 verified in CI)*
 - **Target OS**: Android 8.0+ (API level 26+)
 - **Primary Currency**: Ethiopian Birr (ETB)
 - **Demo Asset**: [`docs/demo/intro-video.mp4`](docs/demo/intro-video.mp4) *(Demo animation preview; trim to 4–5s if converting to GIF)*
+
+---
+
+## What's New in v1.2.4
+
+1. **Visual Permission Guide (Phone-Mock Illustrations & Numbered Taps)**:
+   - First-open Setup is now a clear **Permission Guide** with one permission card per step, a **Compose-drawn mini phone illustration** highlighting the exact tap target/toggle/three-dots icon, numbered **1–2–3** taps in order, and a simple human **"Why we need this"** explanation.
+   - Fully localized in **English**, **Amharic (አማርኛ)**, and **Wellega Afaan Oromoo**.
+   - Shows live progress (`Step X of Y`, progress bar, and step circles with done checkmarks).
+2. **Exact Android Settings Links + "I did it — check again"**:
+   - Every permission card provides a large primary button launching the exact Android screen (runtime dialog first for SMS & Notifications, `ACTION_MANAGE_OVERLAY_PERMISSION` for Overlay, `ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT` on Android 14+, and `ACTION_APPLICATION_DETAILS_SETTINGS` as a safe fallback).
+   - Automatically detects newly granted permissions on `ON_RESUME` and resumes the **same** step if still off (never restarts setup, never loops, never exits on Deny).
+   - Added a big **"I did it — check again"** button for instant re-checking with calm inline feedback.
+3. **Prominent Restricted Settings Guide (Android 13+)**:
+   - Automatically displays a highlighted card right after **any** SMS denial (retryable or permanent/greyed-out), plus when tapping **"Allow is greyed out or blocked?"**.
+   - Includes a 3-panel mini phone illustration (`App info > three dots (⋮) > Allow restricted settings > back > Allow`) and a prominent **Open App info** button.
+4. **Honest Optional Popup Messaging**:
+   - **Popup over other apps** and **Full-screen notifications** are clearly labeled **Optional · best popup**, plainly stating PocketNest works fully with SMS + Notifications only (heads-up notifications with inline reply still work) and keeping **Skip for now** equally easy to tap.
+5. **Settings → Permission guide (Reopen Anytime)**:
+   - Existing/upgraded users who already granted `READ_SMS` are never forced through first-open setup.
+   - Any user can reopen the exact same visual guide anytime from **Settings → Permission guide** to see live `X of Y allowed` status, tap any permission's picture card, open its exact Settings screen, re-check status, or read Restricted Settings help — returning directly to Settings without changing setup completion state.
+6. **Release Workflow Hardening & Stable Download Link**:
+   - CI now runs `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace` **before** building the signed release APK so failing tests block release.
+   - Publishes **both** `PocketNest-v1.2.4.apk` and the always-latest `PocketNest.apk` (verified identical via `sha256sum`) using the permanent `POCKETNEST_*` release signing secrets.
+7. **Honest Phone Test Steps**:
+   - Real-phone Restricted Settings dialogs, exact Android Settings screens, and permission toggles cannot be verified in this cloud container. On your phone: (1) Install v1.2.4 (updates in place directly over v1.2.3); (2) Open **Settings → Permission guide** (or fresh-install to see first-open setup) and verify each phone-mock card displays cleanly in English, Amharic, and Afaan Oromoo; (3) On Android 13+, deny SMS once and confirm the prominent **Restricted Settings** 3-panel card appears automatically with **Open App info**; (4) Tap **Open exact Settings** for Overlay/Full-screen, toggle ON or leave OFF, return and verify `ON_RESUME` and **I did it — check again** update status accurately without looping or exiting.
 
 ---
 

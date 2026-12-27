@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.AlertDialog
@@ -93,6 +94,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -106,6 +109,8 @@ import com.keneni.finance.data.repository.FinanceRepository
 import com.keneni.finance.security.LockTimeout
 import com.keneni.finance.security.SecurityMethod
 import com.keneni.finance.security.VerifyPopupMode
+import com.keneni.finance.sms.GuidedSetupDeviceState
+import com.keneni.finance.sms.GuidedSetupStateMachine
 import com.keneni.finance.sms.RawSmsMessage
 import com.keneni.finance.sms.SmsPermissionHelper
 import com.keneni.finance.sms.SmsPermissionStatus
@@ -121,6 +126,7 @@ import com.keneni.finance.ui.theme.PersonalFinanceTheme
 import com.keneni.finance.ui.util.LocalStrings
 import com.keneni.finance.ui.util.LocalV114Strings
 import com.keneni.finance.ui.util.LocalV117Strings
+import com.keneni.finance.ui.util.LocalV123Strings
 import com.keneni.finance.ui.util.UserProfileHelper
 import com.keneni.finance.ui.viewmodel.AppSettingsViewModel
 import com.keneni.finance.ui.viewmodel.SettingsUiState
@@ -169,6 +175,7 @@ fun SettingsRoute(
     var hasNotificationPermission by remember { mutableStateOf(checkNotificationPermission()) }
     var canUseFullScreenIntent by remember { mutableStateOf(checkFullScreenIntentPermission()) }
     var smsStatusNotice by remember { mutableStateOf<String?>(null) }
+    var showPermissionGuide by rememberSaveable { mutableStateOf(false) }
 
     fun triggerRescanInbox() {
         scope.launch {
@@ -447,11 +454,77 @@ fun SettingsRoute(
         else -> smsStatusNotice
     }
 
+    val guideDeviceState = remember(
+        hasReadSmsPermission,
+        hasSmsPermission,
+        hasNotificationPermission,
+        canDrawOverlays,
+        canUseFullScreenIntent,
+        hasPromptedSmsInSession,
+        uiState.hasPromptedSmsPermissions,
+        shouldShowSmsRationale
+    ) {
+        GuidedSetupDeviceState(
+            sdkInt = Build.VERSION.SDK_INT,
+            hasReadSms = hasReadSmsPermission,
+            hasReceiveSms = hasSmsPermission,
+            hasNotificationPermission = hasNotificationPermission,
+            canDrawOverlays = canDrawOverlays,
+            canUseFullScreenIntent = canUseFullScreenIntent,
+            hasPromptedSms = hasPromptedSmsInSession || uiState.hasPromptedSmsPermissions,
+            smsShouldShowRationale = shouldShowSmsRationale
+        )
+    }
+    val guideTotalCount = remember { GuidedSetupStateMachine.applicableSteps(Build.VERSION.SDK_INT).size }
+    val guideGrantedCount = remember(guideDeviceState) { GuidedSetupStateMachine.completedStepCount(guideDeviceState) }
+
+    if (showPermissionGuide) {
+        Dialog(
+            onDismissRequest = { showPermissionGuide = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            GuidedSetupScreen(
+                savedStepIndex = 0,
+                savedSkippedStepNames = emptySet(),
+                hasPromptedSmsBefore = hasPromptedSmsInSession || uiState.hasPromptedSmsPermissions,
+                onMarkSmsPrompted = {
+                    hasPromptedSmsInSession = true
+                    viewModel.setHasPromptedSmsPermissions(true)
+                },
+                onUpdateStepIndex = {},
+                onSkipStep = { _, _ -> },
+                onCompleteSetup = { showPermissionGuide = false },
+                onSmsPermissionGranted = {
+                    hasReadSmsPermission = checkReadSmsPermission()
+                    hasSmsPermission = checkReceiveSmsPermission()
+                    viewModel.setSmsDetectionEnabled(true)
+                    triggerRescanInbox()
+                },
+                isReopenFromSettings = true,
+                onCloseGuide = {
+                    hasReadSmsPermission = checkReadSmsPermission()
+                    hasSmsPermission = checkReceiveSmsPermission()
+                    shouldShowSmsRationale = checkShouldShowSmsRationale()
+                    hasNotificationPermission = checkNotificationPermission()
+                    canDrawOverlays = checkOverlayPermission()
+                    canUseFullScreenIntent = checkFullScreenIntentPermission()
+                    showPermissionGuide = false
+                }
+            )
+        }
+    }
+
     SettingsScreen(
         uiState = uiState,
         effectiveSmsEnabled = effectiveSmsChecked,
         smsPermissionStatus = smsPermissionStatus,
         smsStatusNotice = effectiveNotice,
+        permissionGuideGrantedCount = guideGrantedCount,
+        permissionGuideTotalCount = guideTotalCount,
+        onOpenPermissionGuide = { showPermissionGuide = true },
         snackbarHostState = snackbarHostState,
         initialOpenManualImport = initialOpenManualImport,
         onConsumeInitialOpenManualImport = onConsumeInitialOpenManualImport,
@@ -688,6 +761,9 @@ fun SettingsScreen(
     effectiveSmsEnabled: Boolean = uiState.smsDetectionEnabled,
     smsPermissionStatus: SmsPermissionStatus = if (effectiveSmsEnabled) SmsPermissionStatus.GRANTED else SmsPermissionStatus.NOT_REQUESTED,
     smsStatusNotice: String? = null,
+    permissionGuideGrantedCount: Int = 0,
+    permissionGuideTotalCount: Int = 4,
+    onOpenPermissionGuide: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     initialOpenManualImport: Boolean = false,
     onConsumeInitialOpenManualImport: () -> Unit = {},
@@ -771,6 +847,7 @@ fun SettingsScreen(
     val strings = LocalStrings.current
     val v114 = LocalV114Strings.current
     val v117 = LocalV117Strings.current
+    val v123 = LocalV123Strings.current
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showSimManager by rememberSaveable { mutableStateOf(false) }
@@ -1614,6 +1691,58 @@ fun SettingsScreen(
                                     Text(v117.smsOpenPhoneSettingsButton, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // 1a-guide. Visual Permission Guide reopen entry (v1.2.4)
+                item(key = "settings_permission_guide") {
+                    FinanceCard(
+                        contentPadding = 16.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenPermissionGuide)
+                            .testTag("settings_permission_guide_row")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Security,
+                                    contentDescription = v123.settingsPermissionGuideTitle,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = v123.settingsPermissionGuideTitle,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = v123.settingsPermissionGuideStatusFormat(
+                                        permissionGuideGrantedCount,
+                                        permissionGuideTotalCount
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
