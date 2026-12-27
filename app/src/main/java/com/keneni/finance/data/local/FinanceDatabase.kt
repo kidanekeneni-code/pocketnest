@@ -60,7 +60,7 @@ import com.keneni.finance.data.local.entity.VerifyReasonQueueEntity
         VerifyReasonQueueEntity::class,
         PreservedMoneyEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 @TypeConverters(FinanceTypeConverters::class)
@@ -462,6 +462,17 @@ abstract class FinanceDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_simProfileId_accountKey_dateEpochMillis` ON `transactions` (`simProfileId`, `accountKey`, `dateEpochMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_source_simProfileId` ON `transactions` (`source`, `simProfileId`)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: FinanceDatabase? = null
 
@@ -486,9 +497,9 @@ abstract class FinanceDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

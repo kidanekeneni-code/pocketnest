@@ -36,6 +36,10 @@ data class UserPreferences(
     val languageCode: String = "en",
     val hasChosenLanguage: Boolean = false,
     val hasCompletedHowToUseGuide: Boolean = false,
+    // v1.2.3 Guided Setup (first-open permission wizard)
+    val hasCompletedGuidedSetup: Boolean = false,
+    val guidedSetupStepIndex: Int = 0,
+    val guidedSetupSkippedSteps: Set<String> = emptySet(),
     val isTotalBalanceHidden: Boolean = false,
     val hiddenAccountIds: Set<String> = emptySet(),
     val lastHandledVersionCode: Int = 0,
@@ -128,6 +132,9 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
         val HAS_CHOSEN_LANGUAGE = booleanPreferencesKey("has_chosen_language")
         val HAS_COMPLETED_HOW_TO_USE = booleanPreferencesKey("has_completed_how_to_use")
+        val HAS_COMPLETED_GUIDED_SETUP = booleanPreferencesKey("has_completed_guided_setup")
+        val GUIDED_SETUP_STEP_INDEX = intPreferencesKey("guided_setup_step_index")
+        val GUIDED_SETUP_SKIPPED_STEPS = stringSetPreferencesKey("guided_setup_skipped_steps")
         val TOTAL_BALANCE_HIDDEN = booleanPreferencesKey("total_balance_hidden")
         val HIDDEN_ACCOUNT_IDS = stringSetPreferencesKey("hidden_account_ids")
         val LEGACY_HIDE_AMOUNTS = booleanPreferencesKey("hide_amounts")
@@ -195,6 +202,9 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
             hasChosenLanguage = prefs[Keys.HAS_CHOSEN_LANGUAGE] ?: false,
             hasCompletedHowToUseGuide = prefs[Keys.HAS_COMPLETED_HOW_TO_USE] ?: false,
+            hasCompletedGuidedSetup = prefs[Keys.HAS_COMPLETED_GUIDED_SETUP] ?: false,
+            guidedSetupStepIndex = (prefs[Keys.GUIDED_SETUP_STEP_INDEX] ?: 0).coerceAtLeast(0),
+            guidedSetupSkippedSteps = prefs[Keys.GUIDED_SETUP_SKIPPED_STEPS] ?: emptySet(),
             // Legacy global hide_amounts is intentionally ignored so all cards default to shown unless explicitly toggled per card.
             isTotalBalanceHidden = prefs[Keys.TOTAL_BALANCE_HIDDEN] ?: false,
             hiddenAccountIds = normalizedHiddenAccounts,
@@ -294,6 +304,27 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setHowToUseGuideCompleted(completed: Boolean = true) {
         dataStore.edit { prefs ->
             prefs[Keys.HAS_COMPLETED_HOW_TO_USE] = completed
+        }
+    }
+
+    suspend fun setGuidedSetupStepIndex(index: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.GUIDED_SETUP_STEP_INDEX] = index.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun markGuidedSetupStepSkipped(stepName: String, nextIndex: Int) {
+        dataStore.edit { prefs ->
+            val current = (prefs[Keys.GUIDED_SETUP_SKIPPED_STEPS] ?: emptySet()).toMutableSet()
+            current.add(stepName)
+            prefs[Keys.GUIDED_SETUP_SKIPPED_STEPS] = current
+            prefs[Keys.GUIDED_SETUP_STEP_INDEX] = nextIndex.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun setGuidedSetupCompleted(completed: Boolean = true) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HAS_COMPLETED_GUIDED_SETUP] = completed
         }
     }
 

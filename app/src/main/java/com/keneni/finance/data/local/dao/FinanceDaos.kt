@@ -166,6 +166,9 @@ interface TransactionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(transactions: List<TransactionEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllReturningIds(transactions: List<TransactionEntity>): List<Long>
+
     @Update
     suspend fun updateTransaction(transaction: TransactionEntity)
 
@@ -289,8 +292,14 @@ interface HandledSmsKeyDao {
     @Query("SELECT EXISTS(SELECT 1 FROM handled_sms_keys WHERE dedupeKey = :dedupeKey)")
     suspend fun hasKey(dedupeKey: String): Boolean
 
+    @Query("SELECT dedupeKey FROM handled_sms_keys")
+    suspend fun getAllHandledKeysSnapshot(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(key: HandledSmsKeyEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreAll(keys: List<HandledSmsKeyEntity>)
 
     @Query("DELETE FROM handled_sms_keys")
     suspend fun deleteAll()

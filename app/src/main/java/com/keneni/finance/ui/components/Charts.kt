@@ -16,6 +16,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,8 +30,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.keneni.finance.ui.theme.LocalFinanceColors
@@ -532,27 +538,150 @@ fun CategoryDonutChart(
 fun BalanceHistoryLineChart(
     points: List<com.keneni.finance.sms.AccountBalancePoint>,
     currencyCode: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    graphPoints: List<com.keneni.finance.ui.util.AccountGraphPoint>? = null
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
-    val gridColor = LocalFinanceColors.current.chartGrid
-    val safePoints = points.filter { it.balance.isFinite() && it.balance >= 0.0 }.sortedBy { it.dateEpochMillis }
+    val financeColors = LocalFinanceColors.current
+    val incomeColor = financeColors.income
+    val expenseColor = financeColors.expense
+    val gridColor = financeColors.chartGrid
+    val v123 = com.keneni.finance.ui.util.LocalV123Strings.current
+
+    val safePoints = remember(points, graphPoints) {
+        val raw = graphPoints ?: points.map {
+            com.keneni.finance.ui.util.AccountGraphPoint(
+                balance = it.balance,
+                dateEpochMillis = it.dateEpochMillis,
+                isExplicitSnapshot = true
+            )
+        }
+        raw.filter { it.balance.isFinite() && it.balance >= 0.0 }
+            .sortedBy { it.dateEpochMillis }
+    }
+
+    var selectedIndex by remember(safePoints) {
+        mutableStateOf(if (safePoints.size == 1) 0 else -1)
+    }
 
     val minBal = safePoints.minOfOrNull { it.balance } ?: 0.0
     val maxBal = safePoints.maxOfOrNull { it.balance } ?: 1.0
     val span = if ((maxBal - minBal).isFinite() && (maxBal - minBal) > 0.0) maxBal - minBal else 1.0
+    val dateFormatter = remember {
+        java.time.format.DateTimeFormatter.ofPattern("MMM d, HH:mm")
+    }
+    val selectedPoint = safePoints.getOrNull(selectedIndex)
 
-    Column(modifier = modifier) {
+    Column(
+        modifier = modifier.testTag("balance_history_line_chart"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Selected point readout (tap-to-inspect) or subtle hint
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectedPoint != null) {
+                val formattedDate = runCatching {
+                    java.time.Instant.ofEpochMilli(selectedPoint.dateEpochMillis)
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .format(dateFormatter)
+                }.getOrDefault("")
+                val pointTint = when (selectedPoint.isIncoming) {
+                    true -> incomeColor
+                    false -> expenseColor
+                    null -> primaryColor
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = FinanceFormatters.formatMoney(selectedPoint.balance, currencyCode),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = pointTint,
+                        modifier = Modifier.testTag("balance_chart_selected_amount")
+                    )
+                    Text(
+                        text = buildString {
+                            append(formattedDate)
+                            selectedPoint.deltaAmount?.let { delta ->
+                                val sign = if (delta >= 0) "+" else "-"
+                                append(" · ")
+                                append(sign)
+                                append(FinanceFormatters.formatCompactMoney(kotlin.math.abs(delta), currencyCode))
+                            }
+                            if (safePoints.size == 1) {
+                                append(" · ")
+                                append(v123.chartSinglePointNote)
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("balance_chart_selected_date")
+                    )
+                }
+            } else {
+                Text(
+                    text = v123.chartTapToInspectHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (safePoints.size > 1) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(incomeColor, shape = androidx.compose.foundation.shape.CircleShape)
+                        )
+                        Text(v123.chartIncomingLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(expenseColor, shape = androidx.compose.foundation.shape.CircleShape)
+                        )
+                        Text(v123.chartOutgoingLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .pointerInput(safePoints) {
+                    detectTapGestures { offset ->
+                        if (safePoints.isEmpty() || size.width <= 0) return@detectTapGestures
+                        if (safePoints.size == 1) {
+                            selectedIndex = 0
+                        } else {
+                            val padX = 10.dp.toPx()
+                            val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+                            val relX = ((offset.x - padX) / usableW).coerceIn(0f, 1f)
+                            val nearest = kotlin.math.round(relX * (safePoints.size - 1)).toInt()
+                                .coerceIn(0, safePoints.lastIndex)
+                            selectedIndex = nearest
+                        }
+                    }
+                }
         ) {
             val gridLines = 3
-            val topPad = 8.dp.toPx()
-            val bottomPad = 8.dp.toPx()
+            val topPad = 10.dp.toPx()
+            val bottomPad = 10.dp.toPx()
+            val padX = 10.dp.toPx()
+            val usableW = (size.width - padX * 2f).coerceAtLeast(0f)
             val chartH = (size.height - topPad - bottomPad).coerceAtLeast(0f)
-            if (chartH <= 0f || size.width <= 0f) return@Canvas
+            if (chartH <= 0f || usableW <= 0f) return@Canvas
 
             for (i in 0..gridLines) {
                 val y = topPad + (chartH / gridLines) * i
@@ -566,39 +695,82 @@ fun BalanceHistoryLineChart(
 
             if (safePoints.isEmpty()) return@Canvas
 
-            val stepX = if (safePoints.size > 1) size.width / (safePoints.size - 1) else size.width / 2f
+            val stepX = if (safePoints.size > 1) usableW / (safePoints.size - 1) else usableW / 2f
             val pathPoints = safePoints.mapIndexed { index, pt ->
-                val x = if (safePoints.size > 1) index * stepX else size.width / 2f
+                val x = if (safePoints.size > 1) padX + index * stepX else size.width / 2f
                 val normalized = ((pt.balance - minBal) / span).toFloat().coerceIn(0f, 1f)
-                val y = topPad + chartH * (1f - normalized)
+                val y = if (safePoints.size == 1) topPad + chartH / 2f else topPad + chartH * (1f - normalized)
                 androidx.compose.ui.geometry.Offset(x, y)
             }
 
             if (pathPoints.size == 1) {
+                val ptColor = when (safePoints.first().isIncoming) {
+                    true -> incomeColor
+                    false -> expenseColor
+                    null -> primaryColor
+                }
                 drawCircle(
-                    color = primaryColor,
-                    radius = 5.dp.toPx(),
+                    color = ptColor.copy(alpha = 0.22f),
+                    radius = 12.dp.toPx(),
+                    center = pathPoints.first()
+                )
+                drawCircle(
+                    color = ptColor,
+                    radius = 5.5.dp.toPx(),
                     center = pathPoints.first()
                 )
             } else {
+                // Draw colored segments based on balance movement direction (up=income, down=expense)
                 for (i in 0 until pathPoints.lastIndex) {
+                    val segColor = when {
+                        safePoints[i + 1].balance > safePoints[i].balance -> incomeColor
+                        safePoints[i + 1].balance < safePoints[i].balance -> expenseColor
+                        else -> primaryColor
+                    }
                     drawLine(
-                        color = primaryColor,
+                        color = segColor,
                         start = pathPoints[i],
                         end = pathPoints[i + 1],
                         strokeWidth = 2.5.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
-                pathPoints.forEach { pt ->
+
+                // Vertical guide for selected point
+                if (selectedIndex in pathPoints.indices) {
+                    val selOffset = pathPoints[selectedIndex]
+                    drawLine(
+                        color = primaryColor.copy(alpha = 0.45f),
+                        start = androidx.compose.ui.geometry.Offset(selOffset.x, topPad),
+                        end = androidx.compose.ui.geometry.Offset(selOffset.x, size.height - bottomPad),
+                        strokeWidth = 1.25.dp.toPx()
+                    )
+                }
+
+                pathPoints.forEachIndexed { idx, offset ->
+                    val pt = safePoints[idx]
+                    val dotColor = when (pt.isIncoming) {
+                        true -> incomeColor
+                        false -> expenseColor
+                        null -> primaryColor
+                    }
+                    val isSelected = idx == selectedIndex
+                    if (isSelected) {
+                        drawCircle(
+                            color = dotColor.copy(alpha = 0.24f),
+                            radius = 9.dp.toPx(),
+                            center = offset
+                        )
+                    }
                     drawCircle(
-                        color = primaryColor,
-                        radius = 3.5.dp.toPx(),
-                        center = pt
+                        color = dotColor,
+                        radius = if (isSelected) 5.dp.toPx() else 3.2.dp.toPx(),
+                        center = offset
                     )
                 }
             }
         }
     }
 }
+
 

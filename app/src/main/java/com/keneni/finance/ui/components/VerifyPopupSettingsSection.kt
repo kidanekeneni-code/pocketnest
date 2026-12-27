@@ -34,20 +34,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.keneni.finance.security.PopupTemplate
 import com.keneni.finance.security.VerifyPopupMode
+import com.keneni.finance.sms.SmsPermissionHelper
 import com.keneni.finance.sms.VerifyReasonPopupActivity
 import com.keneni.finance.ui.theme.LocalFinanceColors
 import com.keneni.finance.ui.util.LocalV117Strings
+import com.keneni.finance.ui.util.LocalV123Strings
 import java.text.DateFormat
 import java.util.Date
 
@@ -87,8 +93,11 @@ fun VerifyPopupSettingsSection(
     currencyCode: String = "ETB"
 ) {
     val v117 = LocalV117Strings.current
+    val v123 = LocalV123Strings.current
+    val context = LocalContext.current
     val financeColors = LocalFinanceColors.current
     val isEveryTxActive = verifyPopupEnabled && verifyPopupMode == VerifyPopupMode.EVERY_TRANSACTION
+    var showRestrictedHelp by remember { mutableStateOf(false) }
 
     FinanceCard(contentPadding = 16.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -204,43 +213,105 @@ fun VerifyPopupSettingsSection(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
+            Text(
+                text = v123.settingsSetupChecklistHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             PopupPermissionStatusRow(
                 label = v117.popupPermSmsLabel,
+                badgeLabel = v123.setupRequiredBadge,
                 isGranted = hasSmsPermission,
                 grantedText = v117.popupPermGranted,
                 missingText = v117.popupPermMissing,
-                grantButtonText = v117.popupPermGrantButton,
+                grantButtonText = v123.setupAllowButton,
                 onGrant = onRequestSmsPermission,
                 rowTag = "popup_perm_sms_row",
                 buttonTag = "popup_perm_sms_grant_button"
             )
+            if (!hasSmsPermission) {
+                TextButton(
+                    onClick = { showRestrictedHelp = !showRestrictedHelp },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_restricted_help_link")
+                ) {
+                    Text(
+                        text = v123.setupRestrictedLink,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (showRestrictedHelp) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_restricted_help_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = v123.setupRestrictedTitle,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = v123.setupRestrictedSteps,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(SmsPermissionHelper.createAppDetailsSettingsIntent(context))
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_open_app_info_button")
+                            ) {
+                                Text(v123.setupOpenAppInfoButton)
+                            }
+                        }
+                    }
+                }
+            }
             PopupPermissionStatusRow(
                 label = v117.popupPermNotificationsLabel,
+                badgeLabel = v123.setupRequiredBadge,
                 isGranted = hasNotificationPermission,
                 grantedText = v117.popupPermGranted,
                 missingText = v117.popupPermMissing,
-                grantButtonText = v117.popupPermGrantButton,
+                grantButtonText = v123.setupAllowButton,
                 onGrant = onRequestNotificationPermission,
                 rowTag = "popup_perm_notif_row",
                 buttonTag = "verify_notification_allow_button"
             )
             PopupPermissionStatusRow(
                 label = v117.popupPermOverlayLabel,
+                badgeLabel = v123.setupOptionalBestPopupBadge,
                 isGranted = canDrawOverlays,
                 grantedText = v117.popupPermGranted,
                 missingText = v117.popupPermMissing,
-                grantButtonText = v117.popupPermGrantButton,
+                grantButtonText = v123.setupOpenSettingsButton,
                 onGrant = onOpenOverlaySettings,
                 rowTag = "popup_perm_overlay_row",
                 buttonTag = "verify_overlay_open_settings_button"
             )
             PopupPermissionStatusRow(
                 label = v117.popupPermFullScreenLabel,
+                badgeLabel = v123.setupOptionalBestPopupBadge,
                 isGranted = canUseFullScreenIntent,
                 grantedText = v117.popupPermGranted,
                 missingText = v117.popupPermMissing,
-                grantButtonText = v117.popupPermGrantButton,
+                grantButtonText = v123.setupOpenSettingsButton,
                 onGrant = onOpenFullScreenIntentSettings,
                 rowTag = "popup_perm_fullscreen_row",
                 buttonTag = "popup_perm_fullscreen_grant_button"
@@ -344,6 +415,7 @@ fun VerifyPopupSettingsSection(
 @Composable
 private fun PopupPermissionStatusRow(
     label: String,
+    badgeLabel: String = "",
     isGranted: Boolean,
     grantedText: String,
     missingText: String,
@@ -380,8 +452,13 @@ private fun PopupPermissionStatusRow(
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                val statusLine = if (badgeLabel.isNotBlank()) {
+                    "${if (isGranted) grantedText else missingText} · $badgeLabel"
+                } else {
+                    if (isGranted) grantedText else missingText
+                }
                 Text(
-                    text = if (isGranted) grantedText else missingText,
+                    text = statusLine,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -16,8 +16,8 @@ android {
     applicationId = "com.keneni.finance"
     minSdk = 26
     targetSdk = 36
-    versionCode = 23
-    versionName = "1.2.2"
+    versionCode = 24
+    versionName = "1.2.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -26,11 +26,22 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      val pocketnestPath = System.getenv("POCKETNEST_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+      val pocketnestStorePass = System.getenv("POCKETNEST_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+      val pocketnestAlias = System.getenv("POCKETNEST_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+      val pocketnestKeyPass = System.getenv("POCKETNEST_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+      if (pocketnestPath != null && pocketnestStorePass != null && pocketnestAlias != null && pocketnestKeyPass != null) {
+        storeFile = file(pocketnestPath)
+        storePassword = pocketnestStorePass
+        keyAlias = pocketnestAlias
+        keyPassword = pocketnestKeyPass
+      } else {
+        val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+        storeFile = file(keystorePath)
+        storePassword = System.getenv("STORE_PASSWORD")
+        keyAlias = "upload"
+        keyPassword = System.getenv("KEY_PASSWORD")
+      }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")

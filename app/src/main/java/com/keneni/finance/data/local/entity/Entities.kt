@@ -105,7 +105,9 @@ data class CategoryEntity(
         Index(value = ["categoryId"]),
         Index(value = ["type"]),
         Index(value = ["isApproved"]),
-        Index(value = ["simProfileId"])
+        Index(value = ["simProfileId"]),
+        Index(value = ["simProfileId", "accountKey", "dateEpochMillis"]),
+        Index(value = ["source", "simProfileId"])
     ]
 )
 data class TransactionEntity(

@@ -1,4 +1,4 @@
-# PocketNest (v1.2.2)
+# PocketNest (v1.2.3)
 
 By Keneni Kidane.
 
@@ -12,11 +12,56 @@ By Keneni Kidane.
 
 **PocketNest** is designed to deliver crystal-clear visibility into your personal cashflow without complexity, account logins, subscriptions, or cloud tracking. All financial records and settings reside exclusively on your physical device.
 
-- **Application ID**: `com.keneni.finance` *(kept unchanged so v1.2.2 updates seamlessly over v1.2.1 with all local data preserved)*
-- **Version**: `1.2.2` (versionCode `23`)
+- **Application ID**: `com.keneni.finance` *(kept unchanged so v1.2.3 updates seamlessly over v1.2.2 with all local data preserved)*
+- **Version**: `1.2.3` (versionCode `24`)
 - **Target OS**: Android 8.0+ (API level 26+)
 - **Primary Currency**: Ethiopian Birr (ETB)
 - **Demo Asset**: [`docs/demo/intro-video.mp4`](docs/demo/intro-video.mp4) *(Demo animation preview; trim to 4–5s if converting to GIF)*
+
+---
+
+## What's New in v1.2.3
+
+1. **Guided First-Open Setup (Required vs. Optional — Easy for New Users)**:
+   - After **Language → Onboarding → Name → How-to-use Guide**, new installs now enter a single resumable **Quick Setup** flow (`Step 1 of 4`, auto-hiding steps not needed on older Android versions). Upgrading users who already granted SMS permission are **never** forced through Setup again.
+   - **Exact steps a friend taps**:
+     1. **Step 1 — Read bank SMS (Required)**: Tap the big **Allow** button inside the app → choose **Allow** in the Android popup (no trip to Settings). If **Allow** is greyed out on sideloaded Android 13+, tap **Allow is greyed out?** to see `App info > three dots (top right) > Allow restricted settings > back > Allow` plus an **Open App info** button.
+     2. **Step 2 — Notifications (Required on Android 13+)**: Tap **Allow** in the in-app popup (auto-skipped on Android 12 and below).
+     3. **Step 3 — Popup over other apps (Optional · best popup)**: Android requires Settings for this toggle — apps cannot turn it on automatically. Tap **Open Settings**, turn ON **Allow display over other apps**, and press **Back** (Setup detects the grant on return and auto-advances), or tap **Skip for now**.
+     4. **Step 4 — Full-screen notifications (Optional · best popup, Android 14+)**: Tap **Open Settings**, turn ON **Allow full screen intents**, and press **Back** to auto-advance, or tap **Skip for now** (auto-skipped on Android 13 and below).
+   - Denying any permission **never** loops or exits the app. Skipping optional steps still leaves PocketNest fully working with SMS + heads-up notifications (`RemoteInput` inline reply).
+   - **Settings checklist**: **Settings → Popup** displays the same checklist with clear **Required** / **Optional · best popup** labels, live `ON_RESUME` status refresh, and the **Allow is greyed out?** Restricted Settings guide.
+   - Localized in **English**, **Amharic (አማርኛ)**, and **Wellega Afaan Oromoo**.
+
+2. **Faster SMS Reading & Live Progress**:
+   - **Cursor optimization (`SmsInboxScanner`)**: Cached all cursor column indices (`address`, `body`, `date`, `sub_id`, `sim_slot`) **once** before the loop instead of repeating ~7 JNI lookups per row, removed duplicate per-row regex parsing during cursor reading, stopped early once past the incremental date cutoff, and raised the default inspection cap to `5,000` messages.
+   - **Background chunked parsing (`FinanceRepository.scanAndImportInbox`)**: Moved **all** regex parsing **outside** `database.withTransaction` onto `Dispatchers.Default` in chunks of 200 messages, emitting live progress (`"Reading messages 42% · 1,250 of 3,000"`) with a determinate progress bar on the Home scanning banner.
+   - **O(1) dedupe & zero N+1 queries**: Preloaded `ignored_senders`, `detected_account_candidates`, `handled_sms_keys` (`HashSet`), `sim_profiles`, `sim_accounts`, and bucketed existing transactions (`HashMap` keyed by `(simProfileId, type, roundedCents)`) before the loop — eliminating per-message SQLite `EXISTS` queries and O(N²) linear list scans.
+   - **Batch inserts & Room indices**: Batched new transaction inserts (`insertAllReturningIds`) and handled keys (`insertIgnoreAll`) inside one write transaction, and added composite Room indices on `transactions(simProfileId, accountKey, dateEpochMillis)` and `transactions(source, simProfileId)` via zero-loss `MIGRATION_15_16` (DB v15 → v16).
+   - **R8 & Baseline Profile (honest status)**: `isMinifyEnabled` stays `false` in `release` for v1.2.3 because `proguard-rules.pro` has not yet been smoke-tested on a physical device against Room, Biometric, DataStore, and BroadcastReceivers (`SmsTransactionReceiver`, `PreservedMoneyReminderReceiver`). Baseline Profile generation requires a physical Android device / macrobenchmark harness not available in this cloud build environment.
+
+3. **Restored & Upgraded Account Detail Balance Graph**:
+   - **Root cause fixed**: `AccountDetailScreen` previously read `historyPoints` solely from an in-memory `StateFlow` (`_accountHistoryBySim`), so after an app restart or incremental scan with 0 new messages the graph appeared empty.
+   - **Persistent builder (`AccountBalanceHistoryBuilder`)**: Derives chronological balance history directly from persisted Room `transactions` + `reportedBalance` snapshots + the account's latest balance anchor (merged with any live session points). Handles empty state (honest message, no fake graph) and single-point state (one dot + date + balance, no fake slope).
+   - **Interactive `BalanceHistoryLineChart`**: Upward/income and downward/expense colored segments & dots matching the Payno/coal theme, plus **tap-to-inspect** any point to see its exact **date + balance + delta**.
+
+4. **Honest Fresh-Install Phone Test Steps (Friend's Phone)**:
+   - Real-phone permissions, Restricted Settings, overlay/full-screen toggles, carrier SMS, and real-device scan timing cannot be verified in this cloud environment. On your friend's phone:
+     1. Install the v1.2.3 APK fresh (keep `com.keneni.finance` if updating over v1.2.2).
+     2. Complete **Language → Onboarding → Name → Guide** and confirm **Quick Setup (`Step 1 of 4`)** opens.
+     3. Tap **Allow** on **SMS**; if greyed out on Android 13+, tap **Allow is greyed out?**, follow the steps (`App info > three dots > Allow restricted settings`), return, and tap **Allow**. Confirm it advances automatically to **Notifications** without exiting or looping.
+     4. Allow **Notifications**, then either enable **Overlay** / **Full-screen** in Settings and press Back (confirm auto-advance) or tap **Skip for now**.
+     5. Watch the Home scanning banner show live `%` and `X of Y` count while reading messages without freezing.
+     6. Force-close and reopen PocketNest, tap any **Account card**, and confirm the **Balance History** graph persists and responds to tap.
+
+5. **Updating PocketNest (no need to delete)**:
+   - **From v1.2.3 onwards**: Download the new `PocketNest-v<version>.apk`, tap it, and tap **Update / Install** right over the existing app. All transactions, preserved money, settings, and permissions stay intact.
+   - **One-time honest note (upgrading from v1.2.2 or earlier)**: Older builds (`v1.2.2` and below) were signed with a throwaway per-run debug key generated inside GitHub Actions, so Android **will not** allow `v1.2.3` to install over an existing `v1.2.2` install. You must do **one last uninstall/delete** of the old app before installing `v1.2.3` (export/backup your data first if needed, then re-do Guided Setup after installing). Starting from `v1.2.3`, every future release shares the same persistent signing certificate so updates install in place permanently.
+   - **Database safety on update**: Removed `fallbackToDestructiveMigration` from `FinanceDatabase` so Room updates must always run explicit zero-loss migrations (e.g. `MIGRATION_15_16`) and can never silently wipe user data.
+   - **Maintainer rules (never break updates again)**:
+     - Keep `applicationId = "com.keneni.finance"` forever and **always** increment `versionCode` on every release.
+     - GitHub Actions builds a signed **release** APK (`assembleRelease`) using four repository secrets: `POCKETNEST_KEYSTORE_BASE64`, `POCKETNEST_KEYSTORE_PASSWORD`, `POCKETNEST_KEY_ALIAS`, and `POCKETNEST_KEY_PASSWORD`. Never commit or print the keystore or passwords, and **never lose or replace these secrets** — changing the certificate breaks in-place updates for all installed users.
+     - Every CI run verifies the final APK with `apksigner verify --print-certs`, prints the SHA-256 certificate fingerprint (plus package name and `versionCode`), and fails loudly if any secret is missing, the APK is unsigned, or it is signed with the standard Android debug cert.
 
 ---
 

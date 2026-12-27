@@ -15,9 +15,22 @@ import androidx.core.content.ContextCompat
  */
 object SmsInboxScanner {
 
-    const val DEFAULT_MAX_MESSAGES_TO_INSPECT = 2000
+    const val DEFAULT_MAX_MESSAGES_TO_INSPECT = 5000
     const val DEFAULT_INCREMENTAL_OVERLAP_MILLIS = 5L * 60_000L
+    private const val PROGRESS_EMIT_STEP = 100
     private val INBOX_URI: Uri = Telephony.Sms.Inbox.CONTENT_URI
+
+    private val SUB_ID_COLUMNS = arrayOf(
+        Telephony.Sms.SUBSCRIPTION_ID,
+        "subscription_id",
+        "sim_id",
+        "phone_id"
+    )
+    private val SIM_SLOT_COLUMNS = arrayOf(
+        "sim_slot",
+        "slot",
+        "slot_id"
+    )
 
     /**
      * Pure helper for incremental scan cutoff calculation (with a small overlap window so
@@ -75,33 +88,12 @@ object SmsInboxScanner {
         return null
     }
 
-    private fun readSubscriptionId(cursor: Cursor): Int? {
-        val subCol = listOf(
-            Telephony.Sms.SUBSCRIPTION_ID,
-            "subscription_id",
-            "sim_id",
-            "phone_id"
-        ).firstNotNullOfOrNull { name ->
+    private fun resolveFirstColumnIndex(cursor: Cursor, names: Array<String>): Int {
+        for (name in names) {
             val idx = cursor.getColumnIndex(name)
-            if (idx >= 0) idx else null
-        } ?: return null
-
-        val value = runCatching { cursor.getInt(subCol) }.getOrNull() ?: return null
-        return value.takeIf { it >= 0 }
-    }
-
-    private fun readSimSlotIndex(cursor: Cursor): Int? {
-        val slotCol = listOf(
-            "sim_slot",
-            "slot",
-            "slot_id"
-        ).firstNotNullOfOrNull { name ->
-            val idx = cursor.getColumnIndex(name)
-            if (idx >= 0) idx else null
-        } ?: return null
-
-        val value = runCatching { cursor.getInt(slotCol) }.getOrNull() ?: return null
-        return value.takeIf { it >= 0 }
+            if (idx >= 0) return idx
+        }
+        return -1
     }
 
     data class SmsInboxReadResult(
@@ -115,19 +107,22 @@ object SmsInboxScanner {
         context: Context,
         maxMessagesToInspect: Int = DEFAULT_MAX_MESSAGES_TO_INSPECT,
         customAccounts: List<CustomAccountMatchSpec> = emptyList(),
-        sinceEpochMillis: Long? = null
+        sinceEpochMillis: Long? = null,
+        onProgress: ((processed: Int, total: Int) -> Unit)? = null
     ): List<RawSmsMessage> = scanRawInboxMessagesDetailed(
         context = context,
         maxMessagesToInspect = maxMessagesToInspect,
         customAccounts = customAccounts,
-        sinceEpochMillis = sinceEpochMillis
+        sinceEpochMillis = sinceEpochMillis,
+        onProgress = onProgress
     ).messages
 
     fun scanRawInboxMessagesDetailed(
         context: Context,
         maxMessagesToInspect: Int = DEFAULT_MAX_MESSAGES_TO_INSPECT,
         customAccounts: List<CustomAccountMatchSpec> = emptyList(),
-        sinceEpochMillis: Long? = null
+        sinceEpochMillis: Long? = null,
+        onProgress: ((processed: Int, total: Int) -> Unit)? = null
     ): SmsInboxReadResult {
         val hasPermission = ContextCompat.checkSelfPermission(
             context,
@@ -143,7 +138,7 @@ object SmsInboxScanner {
             )
         }
 
-        val messages = mutableListOf<RawSmsMessage>()
+        val messages = ArrayList<RawSmsMessage>(256)
         var cursorOpened = false
         var readError: String? = null
         try {
@@ -158,32 +153,39 @@ object SmsInboxScanner {
             }
             cursorOpened = true
             cursor.use { c ->
+                // Cache ALL column indices once before the loop (eliminates per-row JNI lookups)
                 val addressIdx = c.getColumnIndex(Telephony.Sms.ADDRESS)
                 val bodyIdx = c.getColumnIndex(Telephony.Sms.BODY)
                 val dateIdx = c.getColumnIndex(Telephony.Sms.DATE)
+                val subIdIdx = resolveFirstColumnIndex(c, SUB_ID_COLUMNS)
+                val simSlotIdx = resolveFirstColumnIndex(c, SIM_SLOT_COLUMNS)
+                val estimatedTotal = runCatching { c.count.coerceAtMost(maxMessagesToInspect) }.getOrDefault(0)
+                val fallbackNow = System.currentTimeMillis()
+                val cutoff = sinceEpochMillis?.takeIf { it > 0L }
 
                 var count = 0
                 while (c.moveToNext() && count < maxMessagesToInspect) {
                     count++
+                    val date = if (dateIdx >= 0) {
+                        runCatching { c.getLong(dateIdx) }.getOrDefault(fallbackNow)
+                    } else {
+                        fallbackNow
+                    }
+                    if (cutoff != null && date < cutoff) {
+                        // Cursor is sorted DESC by date; once older than cutoff we can stop early
+                        break
+                    }
                     val address = if (addressIdx >= 0) runCatching { c.getString(addressIdx) }.getOrNull() else null
                     val body = if (bodyIdx >= 0) runCatching { c.getString(bodyIdx) }.getOrNull() else null
-                    val date = if (dateIdx >= 0) {
-                        runCatching { c.getLong(dateIdx) }.getOrDefault(System.currentTimeMillis())
+                    val subId = if (subIdIdx >= 0) {
+                        runCatching { c.getInt(subIdIdx) }.getOrNull()?.takeIf { it >= 0 }
                     } else {
-                        System.currentTimeMillis()
+                        null
                     }
-                    if (sinceEpochMillis != null && sinceEpochMillis > 0L && date < sinceEpochMillis) {
-                        continue
-                    }
-                    val subId = readSubscriptionId(c)
-                    val simSlot = readSimSlotIndex(c)
-                    val matched = ProviderRegistry.matchProvider(address, body)
-                    val sender = matched?.spec?.builtInSender ?: LocalSmsTransactionParser.matchAllowlistedSender(address)
-                    val fingerprint = when {
-                        sender != null -> SimIdentityUtils.extractMaskedAccountFingerprint(sender, body)
-                        matched != null || LocalSmsTransactionParser.matchRegisteredCustomSender(address, customAccounts) != null ->
-                            SimIdentityUtils.extractMaskedAccountFingerprint(null, body)?.ifBlank { null }
-                        else -> null
+                    val simSlot = if (simSlotIdx >= 0) {
+                        runCatching { c.getInt(simSlotIdx) }.getOrNull()?.takeIf { it >= 0 }
+                    } else {
+                        null
                     }
                     messages.add(
                         RawSmsMessage(
@@ -192,9 +194,15 @@ object SmsInboxScanner {
                             dateEpochMillis = date,
                             subscriptionId = subId,
                             simSlotIndex = simSlot,
-                            simFingerprintMasked = fingerprint
+                            simFingerprintMasked = null
                         )
                     )
+                    if (onProgress != null && estimatedTotal > 0 && count % PROGRESS_EMIT_STEP == 0) {
+                        onProgress(count, estimatedTotal)
+                    }
+                }
+                if (onProgress != null && estimatedTotal > 0) {
+                    onProgress(count.coerceAtMost(estimatedTotal), estimatedTotal)
                 }
             }
         } catch (se: SecurityException) {

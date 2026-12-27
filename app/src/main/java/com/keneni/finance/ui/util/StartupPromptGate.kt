@@ -31,6 +31,20 @@ object StartupPromptGate {
         userName: String
     ): Boolean = isPreferencesLoaded && hasChosenLanguage && (hasCompletedNamePrompt || userName.isNotBlank()) && !hasCompletedHowToUseGuide
 
+    fun shouldShowGuidedSetup(
+        isPreferencesLoaded: Boolean,
+        hasCompletedHowToUseGuide: Boolean,
+        hasCompletedGuidedSetup: Boolean,
+        hasReadSms: Boolean,
+        lastHandledVersionCode: Int
+    ): Boolean = com.keneni.finance.sms.GuidedSetupStateMachine.shouldShowGuidedSetup(
+        isPreferencesLoaded = isPreferencesLoaded,
+        hasCompletedOnboardingFlow = hasCompletedHowToUseGuide,
+        hasCompletedGuidedSetup = hasCompletedGuidedSetup,
+        hasReadSms = hasReadSms,
+        lastHandledVersionCode = lastHandledVersionCode
+    )
+
     fun shouldShowSmsPermissionDialog(
         isPreferencesLoaded: Boolean,
         hasSmsPermission: Boolean,

@@ -1552,7 +1552,8 @@ class FinanceRepository(
         messages: List<RawSmsMessage>,
         isUserTriggered: Boolean = false,
         isAuthoritativeFullScan: Boolean = false,
-        sinceEpochMillis: Long? = null
+        sinceEpochMillis: Long? = null,
+        onProgress: ((processed: Int, total: Int) -> Unit)? = null
     ): InboxImportResult = withContext(Dispatchers.IO) {
         val messagesToProcess = if (sinceEpochMillis != null && sinceEpochMillis > 0L) {
             messages.filter { it.dateEpochMillis >= sinceEpochMillis }
@@ -1570,6 +1571,74 @@ class FinanceRepository(
         ensureDefaultCategories()
 
         val customSpecs = registeredAccountDao.getAllRegisteredAccountsSnapshot().map { it.toMatchSpec() }
+
+        // Phase 1: Heavy regex parsing runs OUTSIDE any Room transaction on Dispatchers.Default
+        data class ParsedInboxRow(
+            val msg: RawSmsMessage,
+            val detectedBal: DetectedAccountBalance?,
+            val parsedMov: ParsedSmsMovement?,
+            val unknownInspection: UnknownBankDetectionResult?
+        )
+
+        val totalToParse = messagesToProcess.size
+        val orderedMessages = messagesToProcess.sortedByDescending { it.dateEpochMillis }
+        val parsedRows = withContext(Dispatchers.Default) {
+            val out = ArrayList<ParsedInboxRow>(minOf(totalToParse, 512))
+            val chunkSize = 200
+            var processed = 0
+            for (chunk in orderedMessages.chunked(chunkSize)) {
+                for (msg in chunk) {
+                    try {
+                        val detectedBal = LocalSmsTransactionParser.parseRegisteredBalanceAlert(
+                            rawSender = msg.address,
+                            body = msg.body,
+                            timestampMillis = msg.dateEpochMillis,
+                            customAccounts = customSpecs,
+                            subscriptionId = msg.subscriptionId,
+                            simSlotIndex = msg.simSlotIndex
+                        )
+                        val parsedMov = LocalSmsTransactionParser.parseRegisteredMovementAlert(
+                            rawSender = msg.address,
+                            body = msg.body,
+                            timestampMillis = msg.dateEpochMillis,
+                            customAccounts = customSpecs,
+                            subscriptionId = msg.subscriptionId,
+                            simSlotIndex = msg.simSlotIndex
+                        )
+                        val unknownInspection = if (detectedBal == null && parsedMov == null) {
+                            if (LocalSmsTransactionParser.matchAllowlistedSender(msg.address) == null &&
+                                LocalSmsTransactionParser.matchRegisteredCustomSender(msg.address, customSpecs) == null
+                            ) {
+                                UnknownBankDetector.inspect(msg.address, msg.body).takeIf { it.qualifies }
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        if (detectedBal != null || parsedMov != null || unknownInspection != null) {
+                            out.add(ParsedInboxRow(msg, detectedBal, parsedMov, unknownInspection))
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Isolate malformed SMS row so valid inbox messages still import safely
+                    }
+                }
+                processed += chunk.size
+                onProgress?.invoke(processed, totalToParse)
+            }
+            out
+        }
+
+        if (parsedRows.isEmpty()) {
+            return@withContext InboxImportResult(
+                importedCount = 0,
+                historyBySim = emptyMap(),
+                parsedMessageCount = 0
+            )
+        }
+
         val confirmedSimIds = linkedSetOf<Long>()
         val confirmedMovementsBySim = linkedMapOf<Long, MutableList<ParsedSmsMovement>>()
         val balancePointsBySim = linkedMapOf<Long, MutableList<AccountBalancePoint>>()
@@ -1593,150 +1662,200 @@ class FinanceRepository(
         )
         val pendingDrafts = mutableListOf<PendingCandidateDraft>()
 
+        // Phase 2: Fast DB write transaction using preloaded O(1) snapshots (zero N+1 queries)
         database.withTransaction {
             val existingAccounts = simAccountDao.getAllSimAccountsSnapshot()
             val existingTxs = transactionDao.getAllTransactionsForBackupSnapshot()
+            val ignoredSnapshot = ignoredSenderDao.getAllIgnoredSendersSnapshot()
+            val candidatesSnapshot = detectedAccountCandidateDao.getAllCandidatesSnapshot()
+            val simProfilesById = simProfileDao.getAllSimProfilesSnapshot().associateBy { it.id }.toMutableMap()
 
-            for (msg in messagesToProcess.sortedByDescending { it.dateEpochMillis }) {
-                try {
-                    val detectedBal = LocalSmsTransactionParser.parseRegisteredBalanceAlert(
-                        rawSender = msg.address,
-                        body = msg.body,
-                        timestampMillis = msg.dateEpochMillis,
-                        customAccounts = customSpecs,
-                        subscriptionId = msg.subscriptionId,
-                        simSlotIndex = msg.simSlotIndex
-                    )
-                    val parsedMov = LocalSmsTransactionParser.parseRegisteredMovementAlert(
-                        rawSender = msg.address,
-                        body = msg.body,
-                        timestampMillis = msg.dateEpochMillis,
-                        customAccounts = customSpecs,
-                        subscriptionId = msg.subscriptionId,
-                        simSlotIndex = msg.simSlotIndex
-                    )
+            // O(1) ignored lookup: (simId, senderKeyUpper) -> set of tails ("" means wildcard ignore all tails)
+            val ignoredBySimSender = HashMap<Pair<Long, String>, MutableSet<String>>(ignoredSnapshot.size * 2)
+            for (ign in ignoredSnapshot) {
+                ignoredBySimSender
+                    .getOrPut(ign.simProfileId to ign.senderKey.uppercase(Locale.US)) { HashSet() }
+                    .add(SimIdentityUtils.normalizeAccountTail(ign.maskedAccountTail))
+            }
+            fun isIgnoredCached(senderKey: String, simId: Long, maskedTail: String): Boolean {
+                val tails = ignoredBySimSender[simId to senderKey.uppercase(Locale.US)] ?: return false
+                return "" in tails || SimIdentityUtils.normalizeAccountTail(maskedTail) in tails
+            }
 
-                    if (detectedBal == null && parsedMov == null) {
-                        if (LocalSmsTransactionParser.matchAllowlistedSender(msg.address) == null &&
-                            LocalSmsTransactionParser.matchRegisteredCustomSender(msg.address, customSpecs) == null
-                        ) {
-                            val inspection = UnknownBankDetector.inspect(msg.address, msg.body)
-                            if (inspection.qualifies) {
-                                val simProfile = resolveSimProfileForSmsInTx(
-                                    subscriptionId = msg.subscriptionId,
-                                    slotIndex = msg.simSlotIndex,
-                                    carrierName = null,
-                                    maskedNumber = null,
-                                    smsFingerprintMasked = inspection.maskedAccountTail,
-                                    accountKey = inspection.senderKey
+            // O(1) existing accounts map: (simId, senderNameUpper) -> SimAccountEntity
+            val accountsBySimKey = HashMap<Pair<Long, String>, SimAccountEntity>(existingAccounts.size * 2)
+            for (acc in existingAccounts) {
+                accountsBySimKey[acc.simProfileId to acc.senderName.uppercase(Locale.US)] = acc
+            }
+
+            // O(1) added candidates map: (simId, senderKeyUpper) -> set of tails
+            val addedCandidatesBySimKey = HashMap<Pair<Long, String>, MutableSet<String>>()
+            for (cand in candidatesSnapshot) {
+                if (cand.status == DetectedAccountCandidateEntity.STATUS_ADDED) {
+                    addedCandidatesBySimKey
+                        .getOrPut(cand.simProfileId to cand.senderKey.uppercase(Locale.US)) { HashSet() }
+                        .add(SimIdentityUtils.normalizeAccountTail(cand.maskedAccountTail))
+                }
+            }
+
+            // O(1) confirmed SMS tx account/paymentMethod keys per simId
+            val txConfirmedKeysBySim = HashMap<Long, MutableSet<String>>()
+            for (tx in existingTxs) {
+                if (tx.source == TransactionSource.SMS) {
+                    val set = txConfirmedKeysBySim.getOrPut(tx.simProfileId) { HashSet() }
+                    tx.accountKey?.takeIf { it.isNotBlank() }?.let { set.add(it.uppercase(Locale.US)) }
+                    if (tx.paymentMethod.isNotBlank()) set.add(tx.paymentMethod.uppercase(Locale.US))
+                }
+            }
+            val builtInKeysUpper = SmsBankSender.entries.mapTo(HashSet()) { it.name.uppercase(Locale.US) }
+
+            fun isConfirmedCached(simId: Long, accountKey: String, displayName: String, maskedTail: String): Boolean {
+                val keyUpper = accountKey.uppercase(Locale.US)
+                val normTail = SimIdentityUtils.normalizeAccountTail(maskedTail)
+                val existingAccount = accountsBySimKey[simId to keyUpper]
+                val isMobileWallet = keyUpper == SmsBankSender.TELEBIRR.name ||
+                    ProviderRegistry.findByKey(accountKey)?.iconKey == "wallet"
+                if (existingAccount != null) {
+                    if (isMobileWallet) return true
+                    val existingTail = SimIdentityUtils.normalizeAccountTail(existingAccount.accountDigitsMasked)
+                    if (normTail.isBlank() || existingTail.isBlank() || existingTail == normTail) return true
+                    val addedTails = addedCandidatesBySimKey[simId to keyUpper] ?: return false
+                    return normTail in addedTails || "" in addedTails
+                }
+                val addedTails = addedCandidatesBySimKey[simId to keyUpper]
+                if (addedTails != null && (normTail.isBlank() || "" in addedTails || normTail in addedTails)) {
+                    return true
+                }
+                if (keyUpper in builtInKeysUpper) return true
+                val txKeys = txConfirmedKeysBySim[simId] ?: return false
+                return keyUpper in txKeys || displayName.uppercase(Locale.US) in txKeys
+            }
+
+            // Cache SIM resolution by (subId, slotIndex, fingerprint, accountKeyUpper) to avoid repeated DB queries
+            val simResolutionCache = HashMap<String, SimProfileEntity>()
+            suspend fun resolveSimCached(
+                subscriptionId: Int?,
+                slotIndex: Int?,
+                fingerprint: String,
+                accountKey: String
+            ): SimProfileEntity {
+                val cacheKey = "${subscriptionId ?: -1}|${slotIndex ?: -1}|$fingerprint|${accountKey.uppercase(Locale.US)}"
+                simResolutionCache[cacheKey]?.let { return it }
+                val resolved = resolveSimProfileForSmsInTx(
+                    subscriptionId = subscriptionId,
+                    slotIndex = slotIndex,
+                    carrierName = null,
+                    maskedNumber = null,
+                    smsFingerprintMasked = fingerprint.ifBlank { null },
+                    accountKey = accountKey
+                )
+                simResolutionCache[cacheKey] = resolved
+                simProfilesById[resolved.id] = resolved
+                return resolved
+            }
+
+            for (row in parsedRows) {
+                val msg = row.msg
+                val detectedBal = row.detectedBal
+                val parsedMov = row.parsedMov
+                val inspection = row.unknownInspection
+
+                if (detectedBal == null && parsedMov == null) {
+                    if (inspection != null) {
+                        val simProfile = resolveSimCached(
+                            subscriptionId = msg.subscriptionId,
+                            slotIndex = msg.simSlotIndex,
+                            fingerprint = inspection.maskedAccountTail,
+                            accountKey = inspection.senderKey
+                        )
+                        if (!isIgnoredCached(inspection.senderKey, simProfile.id, inspection.maskedAccountTail)) {
+                            foundCountsByProvider[inspection.suggestedDisplayName] =
+                                (foundCountsByProvider[inspection.suggestedDisplayName] ?: 0) + 1
+                            pendingDrafts.add(
+                                PendingCandidateDraft(
+                                    senderKey = inspection.senderKey,
+                                    rawSender = inspection.rawSender,
+                                    suggestedName = inspection.suggestedDisplayName,
+                                    maskedTail = inspection.maskedAccountTail,
+                                    cleanSnippet = inspection.cleanSnippet,
+                                    balance = inspection.detectedBalance,
+                                    amount = inspection.detectedAmount,
+                                    isIncoming = inspection.isIncoming,
+                                    confidence = inspection.confidenceScore,
+                                    dateEpochMillis = msg.dateEpochMillis,
+                                    simId = simProfile.id
                                 )
-                                if (!ignoredSenderDao.isSenderIgnoredForSim(inspection.senderKey, simProfile.id, inspection.maskedAccountTail)) {
-                                    foundCountsByProvider[inspection.suggestedDisplayName] =
-                                        (foundCountsByProvider[inspection.suggestedDisplayName] ?: 0) + 1
-                                    pendingDrafts.add(
-                                        PendingCandidateDraft(
-                                            senderKey = inspection.senderKey,
-                                            rawSender = inspection.rawSender,
-                                            suggestedName = inspection.suggestedDisplayName,
-                                            maskedTail = inspection.maskedAccountTail,
-                                            cleanSnippet = inspection.cleanSnippet,
-                                            balance = inspection.detectedBalance,
-                                            amount = inspection.detectedAmount,
-                                            isIncoming = inspection.isIncoming,
-                                            confidence = inspection.confidenceScore,
-                                            dateEpochMillis = msg.dateEpochMillis,
-                                            simId = simProfile.id
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                        continue
-                    }
-
-                    val accountKey = detectedBal?.canonicalAccountKey ?: parsedMov!!.canonicalAccountKey
-                    val displayName = detectedBal?.accountDisplayName ?: parsedMov!!.accountDisplayName
-                    val fingerprint = SimIdentityUtils.normalizeAccountTail(
-                        detectedBal?.simFingerprintMasked
-                            ?: parsedMov?.simFingerprintMasked
-                            ?: msg.simFingerprintMasked
-                    )
-
-                    val simProfile = resolveSimProfileForSmsInTx(
-                        subscriptionId = msg.subscriptionId,
-                        slotIndex = msg.simSlotIndex,
-                        carrierName = null,
-                        maskedNumber = null,
-                        smsFingerprintMasked = fingerprint.ifBlank { null },
-                        accountKey = accountKey
-                    )
-
-                    if (ignoredSenderDao.isSenderIgnoredForSim(accountKey, simProfile.id, fingerprint)) {
-                        continue
-                    }
-
-                    foundCountsByProvider[displayName] = (foundCountsByProvider[displayName] ?: 0) + 1
-
-                    val isConfirmed = isAccountConfirmedOnSimInTx(
-                        simProfileId = simProfile.id,
-                        accountKey = accountKey,
-                        displayName = displayName,
-                        maskedTail = fingerprint,
-                        accountsCache = existingAccounts,
-                        txsCache = existingTxs
-                    )
-
-                    if (!isConfirmed) {
-                        val snippet = SimIdentityUtils.scrubRawNumbers(msg.body?.take(140) ?: "")
-                        val effectiveDate = detectedBal?.dateEpochMillis
-                            ?: parsedMov?.dateEpochMillis
-                            ?: msg.dateEpochMillis
-                        pendingDrafts.add(
-                            PendingCandidateDraft(
-                                senderKey = accountKey,
-                                rawSender = msg.address?.trim().orEmpty().ifBlank { displayName },
-                                suggestedName = displayName,
-                                maskedTail = fingerprint,
-                                cleanSnippet = snippet,
-                                balance = detectedBal?.balance,
-                                amount = parsedMov?.amount,
-                                isIncoming = parsedMov?.isIncoming,
-                                confidence = 100,
-                                dateEpochMillis = effectiveDate,
-                                simId = simProfile.id
                             )
-                        )
-                        continue
-                    }
-
-                    confirmedSimIds.add(simProfile.id)
-                    if (detectedBal != null) {
-                        val key = simProfile.id to detectedBal.canonicalAccountKey
-                        val prev = latestBalancesBySimKey[key]?.second
-                        if (prev == null || detectedBal.dateEpochMillis > prev.dateEpochMillis) {
-                            latestBalancesBySimKey[key] = simProfile.id to detectedBal.copy(simProfileId = simProfile.id)
                         }
-                        balancePointsBySim.getOrPut(simProfile.id) { mutableListOf() }.add(
-                            AccountBalancePoint(
-                                sender = detectedBal.sender,
-                                balance = detectedBal.balance,
-                                dateEpochMillis = detectedBal.dateEpochMillis,
-                                reason = detectedBal.reason,
-                                subscriptionId = detectedBal.subscriptionId,
-                                simSlotIndex = detectedBal.simSlotIndex,
-                                simFingerprintMasked = detectedBal.simFingerprintMasked,
-                                customAccountKey = detectedBal.customAccountKey,
-                                customDisplayName = detectedBal.customDisplayName
-                            )
+                    }
+                    continue
+                }
+
+                val accountKey = detectedBal?.canonicalAccountKey ?: parsedMov!!.canonicalAccountKey
+                val displayName = detectedBal?.accountDisplayName ?: parsedMov!!.accountDisplayName
+                val fingerprint = SimIdentityUtils.normalizeAccountTail(
+                    detectedBal?.simFingerprintMasked
+                        ?: parsedMov?.simFingerprintMasked
+                        ?: msg.simFingerprintMasked
+                )
+
+                val simProfile = resolveSimCached(
+                    subscriptionId = msg.subscriptionId,
+                    slotIndex = msg.simSlotIndex,
+                    fingerprint = fingerprint,
+                    accountKey = accountKey
+                )
+
+                if (isIgnoredCached(accountKey, simProfile.id, fingerprint)) continue
+
+                foundCountsByProvider[displayName] = (foundCountsByProvider[displayName] ?: 0) + 1
+
+                if (!isConfirmedCached(simProfile.id, accountKey, displayName, fingerprint)) {
+                    val snippet = SimIdentityUtils.scrubRawNumbers(msg.body?.take(140) ?: "")
+                    val effectiveDate = detectedBal?.dateEpochMillis
+                        ?: parsedMov?.dateEpochMillis
+                        ?: msg.dateEpochMillis
+                    pendingDrafts.add(
+                        PendingCandidateDraft(
+                            senderKey = accountKey,
+                            rawSender = msg.address?.trim().orEmpty().ifBlank { displayName },
+                            suggestedName = displayName,
+                            maskedTail = fingerprint,
+                            cleanSnippet = snippet,
+                            balance = detectedBal?.balance,
+                            amount = parsedMov?.amount,
+                            isIncoming = parsedMov?.isIncoming,
+                            confidence = 100,
+                            dateEpochMillis = effectiveDate,
+                            simId = simProfile.id
                         )
+                    )
+                    continue
+                }
+
+                confirmedSimIds.add(simProfile.id)
+                if (detectedBal != null) {
+                    val key = simProfile.id to detectedBal.canonicalAccountKey
+                    val prev = latestBalancesBySimKey[key]?.second
+                    if (prev == null || detectedBal.dateEpochMillis > prev.dateEpochMillis) {
+                        latestBalancesBySimKey[key] = simProfile.id to detectedBal.copy(simProfileId = simProfile.id)
                     }
-                    if (parsedMov != null) {
-                        confirmedMovementsBySim.getOrPut(simProfile.id) { mutableListOf() }.add(parsedMov)
-                    }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Isolate unexpected malformed SMS row so valid inbox messages still import safely
+                    balancePointsBySim.getOrPut(simProfile.id) { mutableListOf() }.add(
+                        AccountBalancePoint(
+                            sender = detectedBal.sender,
+                            balance = detectedBal.balance,
+                            dateEpochMillis = detectedBal.dateEpochMillis,
+                            reason = detectedBal.reason,
+                            subscriptionId = detectedBal.subscriptionId,
+                            simSlotIndex = detectedBal.simSlotIndex,
+                            simFingerprintMasked = detectedBal.simFingerprintMasked,
+                            customAccountKey = detectedBal.customAccountKey,
+                            customDisplayName = detectedBal.customDisplayName
+                        )
+                    )
+                }
+                if (parsedMov != null) {
+                    confirmedMovementsBySim.getOrPut(simProfile.id) { mutableListOf() }.add(parsedMov)
                 }
             }
 
@@ -1755,7 +1874,7 @@ class FinanceRepository(
                 }
             }
 
-            val seenCandidateKeys = mutableSetOf<Triple<String, String, Long>>()
+            val seenCandidateKeys = HashSet<Triple<String, String, Long>>()
             for (draft in pendingDrafts) {
                 val normDraftTail = SimIdentityUtils.normalizeAccountTail(draft.maskedTail)
                 val dedupe = Triple(draft.senderKey.uppercase(Locale.US), normDraftTail, draft.simId)
@@ -1775,7 +1894,7 @@ class FinanceRepository(
                 )
                 if (recorded != null && recorded.isNewlyDiscovered) {
                     newlyCreatedCandidates.add(recorded.candidate)
-                    val simProfile = simProfileDao.getSimProfileById(draft.simId)
+                    val simProfile = simProfilesById[draft.simId] ?: simProfileDao.getSimProfileById(draft.simId)
                     val simTag = SimIdentityUtils.scrubRawNumbers(simProfile?.name ?: "SIM")
                     notificationDao.insertNotification(
                         NotificationEntity(
@@ -2774,18 +2893,50 @@ class FinanceRepository(
                 .getAllTransactionsForBackupSnapshot()
                 .filter { it.source == TransactionSource.SMS }
                 .toMutableList()
+            // O(1) preloaded handled SMS keys set (replaces per-message SQLite EXISTS queries)
+            val handledKeys = HashSet<String>(handledSmsKeyDao.getAllHandledKeysSnapshot())
+            // O(1) bucketed lookup for fuzzy dedupe / reportedBalance backfill: (simId, type, roundedCents)
+            val existingBuckets = HashMap<Triple<Long, TransactionType, Long>, MutableList<Int>>(existingSmsTxs.size)
+            for (idx in existingSmsTxs.indices) {
+                val tx = existingSmsTxs[idx]
+                val bucketKey = Triple(tx.simProfileId, tx.type, kotlin.math.round(tx.amount * 100.0).toLong())
+                existingBuckets.getOrPut(bucketKey) { mutableListOf() }.add(idx)
+            }
+            val simProfilesById = simProfileDao.getAllSimProfilesSnapshot().associateBy { it.id }
 
             val ordered = movements
                 .filter { it.amount > 0.0 }
                 .sortedBy { it.dateEpochMillis }
 
             val newlyImported = mutableListOf<Pair<SimProfileEntity, ParsedSmsMovement>>()
-            val seenBatchKeys = mutableSetOf<String>()
+            val seenBatchKeys = HashSet<String>()
             val touchedSimAccountKeys = linkedSetOf<Pair<Long, String>>()
+            val pendingInsertTxs = mutableListOf<TransactionEntity>()
+            val pendingInsertKeys = mutableListOf<HandledSmsKeyEntity>()
+            val learnedMatchCounts = HashMap<Long, Int>()
+
+            fun bucketIndicesFor(simId: Long, type: TransactionType, amount: Double): List<Int> {
+                val cents = kotlin.math.round(amount * 100.0).toLong()
+                val exact = existingBuckets[Triple(simId, type, cents)]
+                val minus = existingBuckets[Triple(simId, type, cents - 1L)]
+                val plus = existingBuckets[Triple(simId, type, cents + 1L)]
+                if (minus == null && plus == null) return exact.orEmpty()
+                val combined = ArrayList<Int>((exact?.size ?: 0) + (minus?.size ?: 0) + (plus?.size ?: 0))
+                if (exact != null) combined.addAll(exact)
+                if (minus != null) combined.addAll(minus)
+                if (plus != null) combined.addAll(plus)
+                return combined
+            }
+
+            fun queueKey(key: String) {
+                if (handledKeys.add(key)) {
+                    pendingInsertKeys.add(HandledSmsKeyEntity(key))
+                }
+            }
 
             for (movement in ordered) {
                 val attribution = explicitSimProfileId?.let { id ->
-                    simProfileDao.getSimProfileById(id)?.let {
+                    simProfilesById[id]?.let {
                         SimAttributionResolution(it, TransactionEntity.SIM_ATTRIBUTION_CONFIRMED)
                     }
                 } ?: resolveSimAttributionForSmsInTx(
@@ -2809,18 +2960,18 @@ class FinanceRepository(
 
                 val targetType = if (movement.isIncoming) TransactionType.INCOME else TransactionType.EXPENSE
                 val methodLabel = movement.accountDisplayName
+                val candidateIndices = bucketIndicesFor(targetSimId, targetType, movement.amount)
 
                 suspend fun backfillExistingReportedBalanceIfNeeded() {
                     val repBal = movement.reportedBalance ?: return
-                    val matchIdx = existingSmsTxs.indexOfFirst { tx ->
-                        tx.simProfileId == targetSimId &&
-                            tx.type == targetType &&
-                            (tx.accountKey.equals(movement.canonicalAccountKey, ignoreCase = true) ||
-                                tx.paymentMethod.equals(methodLabel, ignoreCase = true)) &&
+                    val matchIdx = candidateIndices.firstOrNull { idx ->
+                        val tx = existingSmsTxs[idx]
+                        (tx.accountKey.equals(movement.canonicalAccountKey, ignoreCase = true) ||
+                            tx.paymentMethod.equals(methodLabel, ignoreCase = true)) &&
                             abs(tx.amount - movement.amount) <= 0.01 &&
                             abs(tx.dateEpochMillis - movement.dateEpochMillis) <= 30L * 60_000L &&
                             tx.reportedBalance == null
-                    }
+                    } ?: -1
                     if (matchIdx >= 0) {
                         val matched = existingSmsTxs[matchIdx]
                         transactionDao.updateTransactionReportedBalance(
@@ -2836,13 +2987,13 @@ class FinanceRepository(
                 }
 
                 if (!seenBatchKeys.add(simScopedKey)) continue
-                if (handledSmsKeyDao.hasKey(simScopedKey)) {
+                if (simScopedKey in handledKeys) {
                     backfillExistingReportedBalanceIfNeeded()
                     continue
                 }
 
                 // Prevent duplicating pre-v1.1.2 already-imported SMS into Unknown SIM during OEM rescans without sub_id
-                if (targetProfile.isUnknownBucket && handledSmsKeyDao.hasKey(movement.dedupeKey)) {
+                if (targetProfile.isUnknownBucket && movement.dedupeKey in handledKeys) {
                     backfillExistingReportedBalanceIfNeeded()
                     continue
                 }
@@ -2857,28 +3008,27 @@ class FinanceRepository(
                 } else {
                     null
                 }
-                if (legacyKey != null && handledSmsKeyDao.hasKey(legacyKey)) {
-                    handledSmsKeyDao.insertIgnore(HandledSmsKeyEntity(simScopedKey))
+                if (legacyKey != null && legacyKey in handledKeys) {
+                    queueKey(simScopedKey)
                     backfillExistingReportedBalanceIfNeeded()
                     continue
                 }
 
-                val alreadyInRoom = existingSmsTxs.any { tx ->
+                val alreadyInRoom = candidateIndices.any { idx ->
+                    val tx = existingSmsTxs[idx]
                     val sameAccount = tx.accountKey.equals(movement.canonicalAccountKey, ignoreCase = true) ||
                         tx.paymentMethod.equals(methodLabel, ignoreCase = true)
                     val deltaMs = abs(tx.dateEpochMillis - movement.dateEpochMillis)
                     val timeMatches = deltaMs <= 5_000L ||
                         (tx.reportedBalance == null && movement.reportedBalance != null && deltaMs <= 10L * 60_000L)
-                    tx.simProfileId == targetSimId &&
-                        tx.type == targetType &&
-                        sameAccount &&
+                    sameAccount &&
                         abs(tx.amount - movement.amount) <= 0.01 &&
                         timeMatches
                 }
                 if (alreadyInRoom) {
-                    handledSmsKeyDao.insertIgnore(HandledSmsKeyEntity(simScopedKey))
+                    queueKey(simScopedKey)
                     if (legacyKey != null) {
-                        handledSmsKeyDao.insertIgnore(HandledSmsKeyEntity(legacyKey))
+                        queueKey(legacyKey)
                     }
                     backfillExistingReportedBalanceIfNeeded()
                     continue
@@ -2905,7 +3055,7 @@ class FinanceRepository(
                 }
 
                 val chosenCategory = if (matchedLearned != null) {
-                    learnedReasonPatternDao.incrementMatchCount(matchedLearned.id)
+                    learnedMatchCounts[matchedLearned.id] = (learnedMatchCounts[matchedLearned.id] ?: 0) + 1
                     val classifiedLearned = ReasonCategoryClassifier.classify(
                         reason = matchedLearned.targetReason,
                         type = categorized.type,
@@ -2982,13 +3132,35 @@ class FinanceRepository(
                     accountKey = movement.canonicalAccountKey,
                     reportedBalance = movement.reportedBalance
                 )
-                val insertedId = transactionDao.insertTransaction(txEntity)
-                existingSmsTxs.add(txEntity.copy(id = insertedId))
-                handledSmsKeyDao.insertIgnore(HandledSmsKeyEntity(simScopedKey))
+                val newIdx = existingSmsTxs.size
+                existingSmsTxs.add(txEntity)
+                val newBucketKey = Triple(targetSimId, categorized.type, kotlin.math.round(movement.amount * 100.0).toLong())
+                existingBuckets.getOrPut(newBucketKey) { mutableListOf() }.add(newIdx)
+                pendingInsertTxs.add(txEntity)
+                queueKey(simScopedKey)
                 if (legacyKey != null) {
-                    handledSmsKeyDao.insertIgnore(HandledSmsKeyEntity(legacyKey))
+                    queueKey(legacyKey)
                 }
                 newlyImported.add(targetProfile to movement)
+            }
+
+            if (pendingInsertTxs.isNotEmpty()) {
+                val insertedIds = transactionDao.insertAllReturningIds(pendingInsertTxs)
+                val baseIdx = existingSmsTxs.size - pendingInsertTxs.size
+                for (i in insertedIds.indices) {
+                    val txIdx = baseIdx + i
+                    if (txIdx in existingSmsTxs.indices) {
+                        existingSmsTxs[txIdx] = existingSmsTxs[txIdx].copy(id = insertedIds[i])
+                    }
+                }
+            }
+            if (pendingInsertKeys.isNotEmpty()) {
+                handledSmsKeyDao.insertIgnoreAll(pendingInsertKeys)
+            }
+            if (learnedMatchCounts.isNotEmpty()) {
+                learnedMatchCounts.forEach { (id, count) ->
+                    repeat(count) { learnedReasonPatternDao.incrementMatchCount(id) }
+                }
             }
 
             if (touchedSimAccountKeys.isNotEmpty()) {

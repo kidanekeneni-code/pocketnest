@@ -651,9 +651,9 @@ class V116BalanceDateAndPerformanceTest {
     @Test
     fun versionIs118AndCode19() {
         assertEquals("com.keneni.finance", BuildConfig.APPLICATION_ID)
-        assertEquals("1.2.2", BuildConfig.VERSION_NAME)
-        assertEquals(23, BuildConfig.VERSION_CODE)
-        assertEquals(23, FinanceApplication.CURRENT_APP_VERSION_CODE)
+        assertEquals("1.2.3", BuildConfig.VERSION_NAME)
+        assertEquals(24, BuildConfig.VERSION_CODE)
+        assertEquals(24, FinanceApplication.CURRENT_APP_VERSION_CODE)
         assertFalse(BuildConfig.VERSION_NAME.isBlank())
     }
 }

@@ -96,6 +96,11 @@ data class SettingsUiState(
     val languageCode: String = "en",
     val hasChosenLanguage: Boolean = false,
     val hasCompletedHowToUseGuide: Boolean = false,
+    val hasCompletedGuidedSetup: Boolean = false,
+    val guidedSetupStepIndex: Int = 0,
+    val guidedSetupSkippedSteps: Set<String> = emptySet(),
+    val hasPromptedSmsPermissions: Boolean = false,
+    val lastHandledVersionCode: Int = 0,
     val isTotalBalanceHidden: Boolean = false,
     val hiddenAccountIds: Set<String> = emptySet(),
     val simProfiles: List<SimProfileEntity> = emptyList(),
@@ -166,6 +171,11 @@ class AppSettingsViewModel(
             languageCode = prefs.languageCode,
             hasChosenLanguage = prefs.hasChosenLanguage,
             hasCompletedHowToUseGuide = prefs.hasCompletedHowToUseGuide,
+            hasCompletedGuidedSetup = prefs.hasCompletedGuidedSetup,
+            guidedSetupStepIndex = prefs.guidedSetupStepIndex,
+            guidedSetupSkippedSteps = prefs.guidedSetupSkippedSteps,
+            hasPromptedSmsPermissions = prefs.hasPromptedSmsPermissions,
+            lastHandledVersionCode = prefs.lastHandledVersionCode,
             isTotalBalanceHidden = prefs.isTotalBalanceHidden,
             hiddenAccountIds = prefs.hiddenAccountIds,
             simProfiles = profiles,
@@ -251,6 +261,30 @@ class AppSettingsViewModel(
     fun setHowToUseGuideCompleted(completed: Boolean = true) {
         viewModelScope.launch {
             preferencesRepository.setHowToUseGuideCompleted(completed)
+        }
+    }
+
+    fun setGuidedSetupStepIndex(index: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setGuidedSetupStepIndex(index)
+        }
+    }
+
+    fun markGuidedSetupStepSkipped(stepName: String, nextIndex: Int) {
+        viewModelScope.launch {
+            preferencesRepository.markGuidedSetupStepSkipped(stepName, nextIndex)
+        }
+    }
+
+    fun setGuidedSetupCompleted(completed: Boolean = true) {
+        viewModelScope.launch {
+            preferencesRepository.setGuidedSetupCompleted(completed)
+        }
+    }
+
+    fun setHasPromptedSmsPermissions(prompted: Boolean = true) {
+        viewModelScope.launch {
+            preferencesRepository.setHasPromptedSmsPermissions(prompted)
         }
     }
 
@@ -692,7 +726,10 @@ class DashboardViewModel(
         val importedCount: Int = 0,
         val providerSummary: String = "",
         val errorMessage: String? = null,
-        val wasFullScan: Boolean = false
+        val wasFullScan: Boolean = false,
+        val progressPercent: Int = 0,
+        val processedCount: Int = 0,
+        val totalCount: Int = 0
     )
 
     private val selectedMonthFlow = MutableStateFlow(YearMonth.now())
@@ -1140,7 +1177,20 @@ class DashboardViewModel(
                 val readResult = SmsInboxScanner.scanRawInboxMessagesDetailed(
                     context = appContext,
                     customAccounts = customSpecs,
-                    sinceEpochMillis = sinceCutoff
+                    sinceEpochMillis = sinceCutoff,
+                    onProgress = { processed, total ->
+                        if (total > 0) {
+                            val pct = ((processed.toDouble() / total.toDouble()) * 50.0).toInt().coerceIn(0, 50)
+                            _smsScanState.update {
+                                it.copy(
+                                    isScanning = true,
+                                    progressPercent = pct,
+                                    processedCount = processed,
+                                    totalCount = total
+                                )
+                            }
+                        }
+                    }
                 )
                 if (!readResult.permissionGranted) {
                     _smsScanState.update {
@@ -1179,7 +1229,20 @@ class DashboardViewModel(
                     val result = repository.scanAndImportInbox(
                         messages = rawMessages,
                         isUserTriggered = isUserTriggered || doFullScan,
-                        isAuthoritativeFullScan = doFullScan
+                        isAuthoritativeFullScan = doFullScan,
+                        onProgress = { processed, total ->
+                            if (total > 0) {
+                                val pct = (50 + ((processed.toDouble() / total.toDouble()) * 50.0).toInt()).coerceIn(50, 99)
+                                _smsScanState.update {
+                                    it.copy(
+                                        isScanning = true,
+                                        progressPercent = pct,
+                                        processedCount = processed,
+                                        totalCount = total
+                                    )
+                                }
+                            }
+                        }
                     )
                     if (result.historyBySim.isNotEmpty()) {
                         _accountHistoryBySim.update { existing ->

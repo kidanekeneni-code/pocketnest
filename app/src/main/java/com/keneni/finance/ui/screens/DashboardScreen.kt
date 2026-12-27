@@ -1362,6 +1362,7 @@ private fun MyAccountsCreditCardsSection(
         }
 
         if (permissionStatus.canReadInbox && smsScanState.isScanning) {
+            val v123 = com.keneni.finance.ui.util.LocalV123Strings.current
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1377,15 +1378,33 @@ private fun MyAccountsCreditCardsSection(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val progressLabel = if (smsScanState.totalCount > 0) {
+                        v123.scanProgressFormat(
+                            smsScanState.progressPercent.coerceIn(0, 100),
+                            smsScanState.processedCount.coerceAtLeast(0),
+                            smsScanState.totalCount
+                        )
+                    } else {
+                        v117.smsScanningBanner
+                    }
                     Text(
-                        text = v117.smsScanningBanner,
+                        text = progressLabel,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("home_sms_scanning_progress_text")
                     )
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        strokeCap = StrokeCap.Round
-                    )
+                    if (smsScanState.totalCount > 0) {
+                        LinearProgressIndicator(
+                            progress = { (smsScanState.progressPercent / 100f).coerceIn(0.05f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            strokeCap = StrokeCap.Round
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
                 }
             }
         }

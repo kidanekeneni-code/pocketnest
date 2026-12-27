@@ -134,7 +134,30 @@ fun AccountDetailScreen(
         )
     }
 
-    val currentBalance = accountBalance?.balance ?: historyPoints.lastOrNull()?.balance ?: 0.0
+    val resolvedGraphPoints = remember(
+        sender,
+        accountKey,
+        accountDisplayName,
+        accountBalance,
+        historyPoints,
+        allTransactions,
+        activeSimProfile?.id
+    ) {
+        com.keneni.finance.ui.util.AccountBalanceHistoryBuilder.build(
+            sender = sender,
+            accountKey = accountKey,
+            accountDisplayName = accountDisplayName,
+            accountBalance = accountBalance,
+            liveHistoryPoints = historyPoints,
+            allTransactions = allTransactions,
+            activeSimProfileId = activeSimProfile?.id
+        )
+    }
+    val resolvedHistoryPoints = remember(resolvedGraphPoints, sender, accountKey, accountDisplayName) {
+        resolvedGraphPoints.map { it.toBalancePoint(sender, accountKey, accountDisplayName) }
+    }
+
+    val currentBalance = accountBalance?.balance ?: resolvedHistoryPoints.lastOrNull()?.balance ?: 0.0
     val balanceSourceLine = accountBalance?.let { acc ->
         AccountBalanceCalculator.formatBalanceSourceLine(acc, v114)
     }?.takeIf { it.isNotBlank() } ?: "No recent message"
@@ -504,7 +527,7 @@ fun AccountDetailScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     FinanceCard {
-                        if (historyPoints.isEmpty()) {
+                        if (resolvedGraphPoints.isEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -519,11 +542,12 @@ fun AccountDetailScreen(
                             }
                         } else {
                             BalanceHistoryLineChart(
-                                points = historyPoints,
+                                points = resolvedHistoryPoints,
+                                graphPoints = resolvedGraphPoints,
                                 currencyCode = currencyCode,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(170.dp)
+                                    .height(210.dp)
                             )
                         }
                     }

@@ -25,12 +25,14 @@ jobs:
         id: version
         run: |
           VERSION=$(sed -n 's/.*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
-          if [ -z "$VERSION" ]; then
-            echo "versionName not found in app/build.gradle.kts"
+          VERSION_CODE=$(sed -n 's/.*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          if [ -z "$VERSION" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::versionName or versionCode not found in app/build.gradle.kts"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "App version: $VERSION"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "App version: $VERSION (versionCode $VERSION_CODE)"
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -39,38 +41,118 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Prepare CI build
+      - name: Prepare CI build and persistent signing keystore
+        id: signing
+        env:
+          POCKETNEST_KEYSTORE_BASE64: ${{ secrets.POCKETNEST_KEYSTORE_BASE64 }}
+          POCKETNEST_KEYSTORE_PASSWORD: ${{ secrets.POCKETNEST_KEYSTORE_PASSWORD }}
+          POCKETNEST_KEY_ALIAS: ${{ secrets.POCKETNEST_KEY_ALIAS }}
+          POCKETNEST_KEY_PASSWORD: ${{ secrets.POCKETNEST_KEY_PASSWORD }}
         run: |
           # The foojay toolchain resolver plugin could not be resolved in CI and is not needed with Java 17 installed.
           sed -i '/foojay-resolver-convention/d' settings.gradle.kts
-          # app/build.gradle.kts signs debug builds with debug.keystore in the repo root, which is not committed.
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -keystore debug.keystore -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+          # Fail loudly if any persistent signing secret is missing — never fall back to a throwaway key.
+          MISSING=""
+          [ -z "${POCKETNEST_KEYSTORE_BASE64}" ] && MISSING="$MISSING POCKETNEST_KEYSTORE_BASE64"
+          [ -z "${POCKETNEST_KEYSTORE_PASSWORD}" ] && MISSING="$MISSING POCKETNEST_KEYSTORE_PASSWORD"
+          [ -z "${POCKETNEST_KEY_ALIAS}" ] && MISSING="$MISSING POCKETNEST_KEY_ALIAS"
+          [ -z "${POCKETNEST_KEY_PASSWORD}" ] && MISSING="$MISSING POCKETNEST_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub Actions signing secret(s):$MISSING. Add all four POCKETNEST_* repository secrets before building so releases share one persistent signing certificate and update in place."
+            exit 1
           fi
 
-      - name: Build debug APK
+          KEYSTORE_PATH="$RUNNER_TEMP/pocketnest-release.keystore"
+          printf '%s' "$POCKETNEST_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Decoded signing keystore at $KEYSTORE_PATH is empty."
+            exit 1
+          fi
+          chmod 600 "$KEYSTORE_PATH"
+          echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+          echo "Decoded persistent signing keystore outside repository."
+
+      - name: Build signed release APK
+        env:
+          POCKETNEST_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          POCKETNEST_KEYSTORE_PASSWORD: ${{ secrets.POCKETNEST_KEYSTORE_PASSWORD }}
+          POCKETNEST_KEY_ALIAS: ${{ secrets.POCKETNEST_KEY_ALIAS }}
+          POCKETNEST_KEY_PASSWORD: ${{ secrets.POCKETNEST_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk "personal-finance-analyzer-v${{ steps.version.outputs.version }}.apk"
+      - name: Rename signed APK
+        run: |
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="PocketNest-v${{ steps.version.outputs.version }}.apk"
+          if [ ! -f "$SRC_APK" ]; then
+            echo "::error::Expected signed release APK not found at $SRC_APK (unsigned builds are not permitted)."
+            exit 1
+          fi
+          cp "$SRC_APK" "$OUT_APK"
+          echo "Created $OUT_APK"
+
+      - name: Verify APK signature and metadata
+        run: |
+          APK="PocketNest-v${{ steps.version.outputs.version }}.apk"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
+            echo "::error::Android SDK build-tools not found; cannot verify APK signature."
+            exit 1
+          fi
+          BUILD_TOOLS_DIR=$(ls -1 "$SDK_ROOT/build-tools" | sort -V | tail -n 1)
+          APKSIGNER="$SDK_ROOT/build-tools/$BUILD_TOOLS_DIR/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found at $APKSIGNER"
+            exit 1
+          fi
+
+          CERT_OUTPUT=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERT_OUTPUT"
+
+          SHA256=$(echo "$CERT_OUTPUT" | grep -i "SHA-256 digest" | head -n 1 | awk -F': ' '{print $2}')
+          if [ -z "$SHA256" ]; then
+            echo "::error::Could not extract SHA-256 certificate fingerprint from $APK — APK may be unsigned."
+            exit 1
+          fi
+          echo "Verified APK SHA-256 certificate fingerprint: $SHA256"
+
+          # Guard against accidental Android debug-key signing
+          if echo "$CERT_OUTPUT" | grep -qi "CN=Android Debug,O=Android,C=US"; then
+            echo "::error::Release APK is signed with the standard Android debug certificate! Aborting release."
+            exit 1
+          fi
+
+          # Print package name and versionCode if aapt/aapt2/apkanalyzer is available
+          if [ -x "$SDK_ROOT/build-tools/$BUILD_TOOLS_DIR/aapt2" ]; then
+            "$SDK_ROOT/build-tools/$BUILD_TOOLS_DIR/aapt2" dump badging "$APK" | head -n 3
+          elif [ -x "$SDK_ROOT/build-tools/$BUILD_TOOLS_DIR/aapt" ]; then
+            "$SDK_ROOT/build-tools/$BUILD_TOOLS_DIR/aapt" dump badging "$APK" | head -n 3
+          elif command -v apkanalyzer >/dev/null 2>&1; then
+            echo "Package: $(apkanalyzer manifest application-id "$APK")"
+            echo "VersionCode: $(apkanalyzer manifest version-code "$APK")"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: personal-finance-analyzer-v${{ steps.version.outputs.version }}
-          path: personal-finance-analyzer-v${{ steps.version.outputs.version }}.apk
+          name: PocketNest-v${{ steps.version.outputs.version }}
+          path: PocketNest-v${{ steps.version.outputs.version }}.apk
 
       - name: Publish GitHub Release with APK
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
-          name: Personal Finance Analyzer v${{ steps.version.outputs.version }}
+          name: PocketNest v${{ steps.version.outputs.version }}
           body: |
-            Personal Finance Analyzer v${{ steps.version.outputs.version }} - simple offline finance app.
-            3 tabs: Home, Activity, Statistics. ETB, offline, SMS review (Approve/Reject) and SMS balance detection (My accounts).
-            Download the APK below and install it on Android (allow install from your browser/Files if asked).
-            This is a debug-signed APK for direct install/testing, not a Play Store release.
-          files: personal-finance-analyzer-v${{ steps.version.outputs.version }}.apk
+            PocketNest v${{ steps.version.outputs.version }} (versionCode ${{ steps.version.outputs.version_code }}) — offline Ethiopian Birr personal finance tracker.
+            Signed with the persistent PocketNest release key so all future updates install cleanly in place without deleting the app or losing data.
+            Note for users upgrading from v1.2.2 or earlier: those older builds used a temporary per-run debug key, so Android requires ONE last uninstall before installing v1.2.3 (back up your data first if needed). From v1.2.3 onwards, updates install directly over the existing app.
+          files: PocketNest-v${{ steps.version.outputs.version }}.apk
+
+      - name: Clean up decoded signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/pocketnest-release.keystore"

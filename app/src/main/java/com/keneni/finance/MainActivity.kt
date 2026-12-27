@@ -32,11 +32,13 @@ import com.keneni.finance.ui.util.LocalStrings
 import com.keneni.finance.ui.util.LocalV114Strings
 import com.keneni.finance.ui.util.LocalV117Strings
 import com.keneni.finance.ui.util.LocalV121Strings
+import com.keneni.finance.ui.util.LocalV123Strings
 import com.keneni.finance.ui.util.LocalizationProvider
 import com.keneni.finance.ui.util.StartupPromptGate
 import com.keneni.finance.ui.util.V114Localization
 import com.keneni.finance.ui.util.V117Localization
 import com.keneni.finance.ui.util.V121Localization
+import com.keneni.finance.ui.util.V123Localization
 import com.keneni.finance.ui.viewmodel.AppSettingsViewModel
 import com.keneni.finance.ui.viewmodel.FinanceViewModelFactory
 
@@ -46,6 +48,7 @@ private enum class AppRootRoute {
     ONBOARDING,
     WELCOME_NAME,
     HOW_TO_USE_GUIDE,
+    GUIDED_SETUP,
     MAIN
 }
 
@@ -154,8 +157,10 @@ class MainActivity : FragmentActivity() {
                     LocalStrings provides LocalizationProvider.get(settingsState.languageCode),
                     LocalV114Strings provides V114Localization.get(settingsState.languageCode),
                     LocalV117Strings provides V117Localization.get(settingsState.languageCode),
-                    LocalV121Strings provides V121Localization.get(settingsState.languageCode)
+                    LocalV121Strings provides V121Localization.get(settingsState.languageCode),
+                    LocalV123Strings provides V123Localization.get(settingsState.languageCode)
                 ) {
+                    val hasReadSmsNow = com.keneni.finance.sms.SmsPermissionHelper.hasReadSmsPermission(this@MainActivity)
                     val rootRoute = when {
                         !settingsState.isPreferencesLoaded -> AppRootRoute.LOADING
                         StartupPromptGate.shouldShowLanguagePrompt(
@@ -179,6 +184,13 @@ class MainActivity : FragmentActivity() {
                             hasCompletedHowToUseGuide = settingsState.hasCompletedHowToUseGuide,
                             userName = settingsState.userName
                         ) -> AppRootRoute.HOW_TO_USE_GUIDE
+                        StartupPromptGate.shouldShowGuidedSetup(
+                            isPreferencesLoaded = settingsState.isPreferencesLoaded,
+                            hasCompletedHowToUseGuide = settingsState.hasCompletedHowToUseGuide,
+                            hasCompletedGuidedSetup = settingsState.hasCompletedGuidedSetup,
+                            hasReadSms = hasReadSmsNow,
+                            lastHandledVersionCode = settingsState.lastHandledVersionCode
+                        ) -> AppRootRoute.GUIDED_SETUP
                         else -> AppRootRoute.MAIN
                     }
 
@@ -219,6 +231,20 @@ class MainActivity : FragmentActivity() {
                                         onFinish = { settingsViewModel.setHowToUseGuideCompleted(true) },
                                         onSkip = { settingsViewModel.setHowToUseGuideCompleted(true) },
                                         isDarkTheme = settingsState.isDarkTheme
+                                    )
+                                }
+                                AppRootRoute.GUIDED_SETUP -> {
+                                    com.keneni.finance.ui.screens.GuidedSetupScreen(
+                                        savedStepIndex = settingsState.guidedSetupStepIndex,
+                                        savedSkippedStepNames = settingsState.guidedSetupSkippedSteps,
+                                        hasPromptedSmsBefore = settingsState.hasPromptedSmsPermissions,
+                                        onMarkSmsPrompted = { settingsViewModel.setHasPromptedSmsPermissions(true) },
+                                        onUpdateStepIndex = settingsViewModel::setGuidedSetupStepIndex,
+                                        onSkipStep = settingsViewModel::markGuidedSetupStepSkipped,
+                                        onCompleteSetup = { settingsViewModel.setGuidedSetupCompleted(true) },
+                                        onSmsPermissionGranted = {
+                                            settingsViewModel.setSmsDetectionEnabled(true)
+                                        }
                                     )
                                 }
                                 AppRootRoute.MAIN -> {
